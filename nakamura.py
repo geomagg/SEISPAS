@@ -8,14 +8,18 @@ length (e.g. 1 min records). Components by the SENSOR header (11 hydrophone,
 1-4 in the same order. Receivers grouped by RECL (or by rec_x/rec_y).
 
 Method (SESAME 2004, adapted to the seafloor):
-  - windows of `win` s inside each trace, after dropping `edge` s at both
-    ends (edge effects of a trace-by-trace resampling); no window crosses
-    the trace boundary, so short records are never glued;
+  - records contiguous in time (no gap, next start = start + length) are
+    joined into one long trace (option, default on) and read window by
+    window, so windows can be longer than a record and many hours fit in
+    memory; records with a gap, or resampled ones (length != step), are
+    not joined;
+  - windows of `win` s inside each continuous stretch, after dropping
+    `edge` s at both ends (edge effects of a trace-by-trace resampling);
   - optional rejection of windows with transients: RMS of Z or H above
     k x median;
   - Welch power spectrum per window (Hann), Konno-Ohmachi smoothing (b);
-  - H = sqrt((C^2 + I^2)/2) (quadratic mean), sqrt(C I) (geometric) or
-    sqrt(C^2 + I^2) (vector sum); H/V per window, then the geometric mean
+  - H = sqrt(C^2 + I^2) (vector sum, default), sqrt((C^2 + I^2)/2)
+    (quadratic mean) or sqrt(C I) (geometric, SESAME); H/V per window, then the geometric mean
     and the log standard deviation over the windows;
   - P/Z = sqrt(S_P / S_Z): pressure / vertical motion, in data units
     (no calibration) -- only the shape is meaningful.
@@ -44,12 +48,15 @@ CHAN_COMP = {1: 'P', 2: 'Z', 3: 'C', 4: 'I'}
 COMP_NAME = {'P': 'Hidrofone', 'Z': 'Z (vertical)', 'C': 'Crossline',
              'I': 'Inline'}
 COMP_COLOR = {'P': '#1f5f8b', 'Z': '#c2410c', 'C': '#2a9d8f', 'I': '#8e6bbf'}
-H_MODES = (('quad', 'Media quadratica  sqrt((C²+I²)/2)'),
-           ('geom', 'Media geometrica  sqrt(C·I)  (SESAME)'),
-           ('sum', 'Soma vetorial  sqrt(C²+I²)'))
+H_MODES = (('sum', 'Soma vetorial  sqrt(C²+I²)'),
+           ('quad', 'Media quadratica  sqrt((C²+I²)/2)'),
+           ('geom', 'Media geometrica  sqrt(C·I)  (SESAME)'))
 
-DEFAULTS = dict(win=30.0, overlap=50.0, edge=0.25, fmin=0.08, fmax=5.0,
-                b=40.0, reject=3.0, hmode='quad', search_min=0.2,
+VIEW_DEFAULTS = dict(scale='linear', vmin=0.0, vmax=3.0, font=13, spec=True,
+                     hv=True, show_pz=False, each=False, lines=True)
+
+DEFAULTS = dict(join=True, win=30.0, overlap=50.0, edge=0.25, fmin=0.08, fmax=5.0,
+                b=40.0, reject=3.0, hcomb='sum', search_min=0.2,
                 search_max=3.0, c_w=1500.0, vp_b=2150.0)
 
 
@@ -141,12 +148,15 @@ def describe(rec):
     t = rec['t']
     t0 = datetime.datetime.utcfromtimestamp(float(t.min()))
     t1 = datetime.datetime.utcfromtimestamp(float(t.max()) + rec['ns'] / rec['fs'])
+    sg = segmentsOf(rec, True)
+    longest = max(len(x) for x in sg) * rec['ns'] / rec['fs']
     return ("OBN %s  (linha %d, node %d)  lamina %.0f m  |  %s a %s  |  "
-            "%d tracos de %.1f s por componente, dt %.0f ms%s"
+            "%d tracos de %.1f s por componente, dt %g ms  |  %d trecho(s) "
+            "continuo(s), o maior com %.1f min%s"
             % (rec['id'], rec['line'], rec['node'], rec['wdep'],
                t0.strftime('%Y-%m-%d (dia %j) %H:%M:%S'), t1.strftime('%H:%M:%S'),
-               len(t), rec['ns'] / rec['fs'], 1000.0 / rec['fs'],
-               '' if 'P' in rec['rows'] else '  |  sem hidrofone'))
+               len(t), rec['ns'] / rec['fs'], 1000.0 / rec['fs'], len(sg),
+               longest / 60.0, '' if 'P' in rec['rows'] else '  |  sem hidrofone'))
 
 
 # ---------------------------------------------------------------- spectra
@@ -178,11 +188,34 @@ def koWeights(f, fo, b):
         x = b * np.log10(r)
         w = (np.sin(x) / x) ** 4
     w[~np.isfinite(w)] = 0.0
+    # only the main lobe and the first side lobe (|x| <= 2 pi): the far
+    # tails, summed over thousands of bins, would leak the strong
+    # high-frequency energy of the geophones into the low frequencies
+    w[np.abs(x) > 2.0 * np.pi] = 0.0
     w[np.isclose(r, 1.0)] = 1.0
     w[:, f <= 0] = 0.0
     s = w.sum(1, keepdims=True)
     s[s == 0] = 1.0
     return w / s
+
+
+def segmentsOf(rec, join=True):
+    """ Groups of consecutive traces (indices into rec['rows'][c]) that are
+    contiguous in time (next start = this start + ns/fs, within 1/4 of a
+    sample): joined into one long trace when `join`. """
+    t, n = rec['t'], len(rec['t'])
+    if not join or n < 2:
+        return [[i] for i in range(n)]
+    dur, tol = rec['ns'] / rec['fs'], 0.25 / rec['fs']
+    out, cur = [], [0]
+    for i in range(1, n):
+        if abs(t[i] - t[i - 1] - dur) <= tol:
+            cur.append(i)
+        else:
+            out.append(cur)
+            cur = [i]
+    out.append(cur)
+    return out
 
 
 def compute(rec, p=None, progress=None):
@@ -194,11 +227,19 @@ def compute(rec, p=None, progress=None):
     p = dict(DEFAULTS, **(p or {}))
     fs = rec['fs']
     data = rec['data']
-    nw, starts = _windows(rec['ns'], fs, p['win'], p['overlap'], p['edge'])
-    if not len(starts):
+    ns = rec['ns']
+    rows = rec['rows']
+    segments = segmentsOf(rec, p['join'])
+    nw = int(round(p['win'] * fs))
+    plan = []                                    # (segment, start sample)
+    for sg in segments:
+        _, starts = _windows(len(sg) * ns, fs, p['win'], p['overlap'], p['edge'])
+        plan += [(sg, int(a)) for a in starts]
+    if not plan:
         raise ValueError("janela de %.1f s nao cabe nos tracos de %.1f s "
-                         "(menos %.2f s de borda em cada ponta): diminua a janela"
-                         % (p['win'], rec['ns'] / fs, p['edge']))
+                         "(menos %.2f s de borda em cada ponta): diminua a janela%s"
+                         % (p['win'], ns / fs, p['edge'],
+                            '' if p['join'] else ' ou marque Juntar tracos contiguos'))
     fnyq = fs / 2.0
     fmax = min(p['fmax'], 0.9 * fnyq)
     fmin = max(p['fmin'], 3.0 / p['win'])          # >= 3 cycles per window
@@ -206,36 +247,41 @@ def compute(rec, p=None, progress=None):
         raise ValueError("faixa de frequencia vazia (fmin %.3f >= fmax %.3f Hz)"
                          % (fmin, fmax))
     f = np.fft.rfftfreq(nw, 1.0 / fs)
+    ncol = int(np.searchsorted(f, min(2.0 * fmax, fnyq), 'right'))
+    f = f[:ncol]                                 # KO weights vanish above 2 fmax
     fo = np.geomspace(fmin, fmax, 300)
     # Konno-Ohmachi on the FFT bins of the band, then interpolated (log f)
     # to the output grid: no steps where the KO width is below 1/win
     fb = f[(f > 0) & (f <= fmax * 1.5)]
-    W = koWeights(f, fb, p['b'])
-    L = _interpMatrix(np.log(fb), np.log(fo))
-    W = L @ W
+    W = _interpMatrix(np.log(fb), np.log(fo)) @ koWeights(f, fb, p['b'])
     taper = np.hanning(nw)
     norm = 1.0 / (fs * (taper ** 2).sum())
-    comps = [c for c in 'PZCI' if c in rec['rows']]
-    ntr = len(rec['rows']['Z'])
+    kk = np.arange(nw) - (nw - 1) / 2.0
+    comps = [c for c in 'PZCI' if c in rows]
     S = {c: [] for c in comps}
     rms = {c: [] for c in comps}
-    for i in range(ntr):
-        segs = {}
+
+    def window(c, sg, a):
+        """nw samples from sample a of the segment (traces joined)."""
+        i, j = a // ns, (a + nw - 1) // ns
+        x = np.concatenate([np.asarray(data[rows[c][sg[k]]], float)
+                            for k in range(i, j + 1)])
+        o = a - i * ns
+        return x[o:o + nw]
+
+    batch = max(1, int(4e6 // nw))
+    for b0 in range(0, len(plan), batch):
+        part = plan[b0:b0 + batch]
         for c in comps:
-            x = np.asarray(data[rec['rows'][c][i]], float)
-            segs[c] = np.stack([x[s:s + nw] for s in starts])
-        for c in comps:
-            seg = segs[c]
-            seg = seg - seg.mean(1, keepdims=True)
-            k = np.arange(nw) - (nw - 1) / 2.0           # linear detrend
-            seg = seg - np.outer((seg * k).sum(1) / (k * k).sum(), k)
+            seg = np.stack([window(c, sg, a) for sg, a in part])
+            seg -= seg.mean(1, keepdims=True)
+            seg -= np.outer((seg * kk).sum(1) / (kk * kk).sum(), kk)   # detrend
             rms[c].append(np.sqrt((seg ** 2).mean(1)))
-            P = (np.abs(np.fft.rfft(seg * taper, axis=1)) ** 2) * norm
-            P[:, 1:-1] *= 2.0
+            P = (np.abs(np.fft.rfft(seg * taper, axis=1)[:, :ncol]) ** 2) * norm
+            P[:, 1:] *= 2.0
             S[c].append(P @ W.T)
-        if progress and i % 5 == 0:
-            if progress(int(100 * (i + 1) / ntr)) is False:
-                raise InterruptedError
+        if progress and progress(int(100 * min(len(plan), b0 + batch) / len(plan))) is False:
+            raise InterruptedError
     S = {c: np.concatenate(v) for c, v in S.items()}
     rms = {c: np.concatenate(v) for c, v in rms.items()}
     nwin = S['Z'].shape[0]
@@ -246,9 +292,9 @@ def compute(rec, p=None, progress=None):
     if ok.sum() < 3:
         ok[:] = True
     tiny = 1e-30
-    if p['hmode'] == 'geom':
+    if p['hcomb'] == 'geom':
         H2 = np.sqrt(S['C'] * S['I'])
-    elif p['hmode'] == 'sum':
+    elif p['hcomb'] == 'sum':
         H2 = S['C'] + S['I']
     else:
         H2 = 0.5 * (S['C'] + S['I'])
@@ -338,16 +384,19 @@ class NakamuraWindow(QDialog):
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_qtagg import (FigureCanvasQTAgg,
                                                        NavigationToolbar2QT)
+        from PyQt5.QtWidgets import (QSplitter, QWidget, QFormLayout,
+                                     QScrollArea, QApplication)
         self.setWindowTitle('Nakamura H/V -- OBN 4C')
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint)
         self.recs, self.out_dir, self.on_result = recs, out_dir, on_result
         self.res = None
         p = dict(DEFAULTS, **(params or {}))
+        v = dict(VIEW_DEFAULTS, **(p.get('view') or {}))
         lay = QVBoxLayout(self)
 
         top = QHBoxLayout()
-        top.addWidget(QLabel('OBN:'))
+        top.addWidget(QLabel('<b>OBN:</b>'))
         self.combo = QComboBox()
         for r in recs:
             self.combo.addItem('%s  (L%d N%d)' % (r['id'], r['line'], r['node']))
@@ -358,10 +407,7 @@ class NakamuraWindow(QDialog):
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
 
-        box = QGroupBox('Parametros')
-        g = QGridLayout(box)
-
-        def dspin(val, lo, hi, dec, suffix, step=None):
+        def dspin(val, lo, hi, dec, suffix, step=None, tip=None):
             s = QDoubleSpinBox()
             s.setRange(lo, hi)
             s.setDecimals(dec)
@@ -369,87 +415,161 @@ class NakamuraWindow(QDialog):
             s.setSuffix(suffix)
             if step:
                 s.setSingleStep(step)
+            if tip:
+                s.setToolTip(tip)
             return s
-        self.w_win = dspin(p['win'], 2, 3600, 1, ' s', 5)
+
+        # ---- left column: calculation and view parameters
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 4, 0)
+        box = QGroupBox('Calculo')
+        form = QFormLayout(box)
+        self.w_join = QCheckBox('Juntar tracos contiguos')
+        self.w_join.setChecked(bool(p['join']))
+        self.w_join.setToolTip('Registros que encaixam no tempo (sem buraco) viram '
+                               'um traco longo: janelas maiores que um registro')
+        self.w_win = dspin(p['win'], 2, 3600, 1, ' s', 10,
+                           'Janela da FFT (resolucao 1/janela); 120-200 s para '
+                           'o f0 e abaixo de 0,3 Hz')
         self.w_ovl = dspin(p['overlap'], 0, 90, 0, ' %', 10)
-        self.w_edge = dspin(p['edge'], 0, 30, 2, ' s', 0.05)
+        self.w_edge = dspin(p['edge'], 0, 30, 2, ' s', 0.05,
+                            'Descartado no inicio e no fim de cada trecho continuo')
+        self.w_rej = dspin(p['reject'], 0, 20, 1, ' x mediana', 0.5,
+                           'Rejeita janelas com RMS de Z, crossline ou inline '
+                           'acima de k x mediana (transientes). 0 = nao rejeita')
         self.w_fmin = dspin(p['fmin'], 0.01, 50, 3, ' Hz', 0.01)
         self.w_fmax = dspin(p['fmax'], 0.1, 500, 2, ' Hz', 0.5)
-        self.w_b = dspin(p['b'], 5, 200, 0, '', 5)
-        self.w_rej = dspin(p['reject'], 0, 20, 1, ' x mediana', 0.5)
-        self.w_smin = dspin(p['search_min'], 0.01, 50, 2, ' Hz', 0.05)
-        self.w_smax = dspin(p['search_max'], 0.05, 500, 2, ' Hz', 0.1)
-        self.w_cw = dspin(p['c_w'], 1400, 1600, 0, ' m/s', 5)
-        self.w_vpb = dspin(p['vp_b'], 1300, 6000, 0, ' m/s', 50)
+        self.w_b = dspin(p['b'], 5, 200, 0, '', 5, 'Suavizacao Konno-Ohmachi '
+                         '(b = 40 e o usual; maior = menos suave)')
         self.w_h = QComboBox()
         for k, t in H_MODES:
             self.w_h.addItem(t, k)
-            if k == p['hmode']:
+            if k == p['hcomb']:
                 self.w_h.setCurrentIndex(self.w_h.count() - 1)
-        self.w_win.setToolTip('Janela da FFT; cabe dentro de cada traco (nao '
-                              'atravessa a emenda entre registros). Resolucao 1/janela.')
-        self.w_edge.setToolTip('Descartado no inicio e no fim de cada traco: '
-                               'efeito de borda de reamostragem feita traco a traco')
-        self.w_rej.setToolTip('Rejeita janelas com RMS de Z, crossline ou inline '
-                              'acima de k x mediana (transientes: navio, sismo). 0 = nao rejeita')
-        self.w_b.setToolTip('Suavizacao Konno-Ohmachi (b = 40 e o usual)')
-        self.w_smin.setToolTip('Faixa de busca do pico f0')
-        self.w_vpb.setToolTip('Vp efetivo do fundo: so para desenhar os cortes '
-                              'dos modos guiados')
-        items = [('Janela', self.w_win), ('Sobreposicao', self.w_ovl),
-                 ('Borda descartada', self.w_edge), ('Rejeitar RMS >', self.w_rej),
-                 ('f min', self.w_fmin), ('f max', self.w_fmax),
-                 ('Konno-Ohmachi b', self.w_b), ('H =', self.w_h),
-                 ('Busca f0 de', self.w_smin), ('ate', self.w_smax),
-                 ('c agua', self.w_cw), ('Vp fundo', self.w_vpb)]
-        for k, (t, w) in enumerate(items):
-            g.addWidget(QLabel(t), k // 4, 2 * (k % 4))
-            g.addWidget(w, k // 4, 2 * (k % 4) + 1)
-        self.w_each = QCheckBox('Curvas por janela')
-        self.w_each.setChecked(True)
-        self.w_lines = QCheckBox('Ressonancias da lamina / cortes dos modos')
-        self.w_lines.setChecked(True)
-        self.w_each.toggled.connect(lambda _: self.redraw())
-        self.w_lines.toggled.connect(lambda _: self.redraw())
-        g.addWidget(self.w_each, 3, 0, 1, 2)
-        g.addWidget(self.w_lines, 3, 2, 1, 3)
-        lay.addWidget(box)
-
-        self.fig = Figure(figsize=(9, 9))
-        self.canvas = FigureCanvasQTAgg(self.fig)
-        lay.addWidget(NavigationToolbar2QT(self.canvas, self))
-        lay.addWidget(self.canvas, 1)
-        self.result = QLabel()
-        self.result.setWordWrap(True)
-        self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        lay.addWidget(self.result)
-
-        bt = QHBoxLayout()
+        self.w_smin = dspin(p['search_min'], 0.01, 50, 2, ' Hz', 0.05)
+        self.w_smax = dspin(p['search_max'], 0.05, 500, 2, ' Hz', 0.1)
+        self.w_cw = dspin(p['c_w'], 1400, 1600, 0, ' m/s', 5)
+        self.w_vpb = dspin(p['vp_b'], 1300, 6000, 0, ' m/s', 50,
+                           'Vp efetivo do fundo: so para desenhar os cortes '
+                           'dos modos guiados')
+        form.addRow(self.w_join)
+        for t, w in (('Janela', self.w_win), ('Sobreposicao', self.w_ovl),
+                     ('Borda descartada', self.w_edge),
+                     ('Rejeitar RMS >', self.w_rej), ('f min', self.w_fmin),
+                     ('f max', self.w_fmax), ('Konno-Ohmachi b', self.w_b),
+                     ('H', self.w_h), ('Busca f0 de', self.w_smin),
+                     ('ate', self.w_smax), ('c agua', self.w_cw),
+                     ('Vp fundo', self.w_vpb)):
+            form.addRow(t, w)
         b_calc = QPushButton('Calcular')
         b_calc.setDefault(True)
         b_calc.clicked.connect(self.recompute)
+        form.addRow(b_calc)
+        lv.addWidget(box)
+
+        vrow = QHBoxLayout()
+        self.v_scale = QComboBox()
+        self.v_scale.addItem('Linear', 'linear')
+        self.v_scale.addItem('Logaritmico', 'log')
+        self.v_scale.setCurrentIndex(0 if v['scale'] == 'linear' else 1)
+        self.v_from = dspin(v['vmin'], 0, 500, 2, ' Hz', 0.05,
+                            'Inicio do eixo de frequencia (0 = f min do calculo)')
+        self.v_to = dspin(v['vmax'], 0, 500, 2, ' Hz', 0.25,
+                          'Fim do eixo de frequencia (0 = f max do calculo)')
+        self.v_font = QSpinBox()
+        self.v_font.setRange(7, 30)
+        self.v_font.setValue(int(v['font']))
+        self.v_spec = QCheckBox('Espectros')
+        self.v_hv = QCheckBox('H/V')
+        self.v_pz = QCheckBox('P/Z')
+        self.v_pz.setToolTip('Hidrofone / Z, sem calibracao: so diagnostico '
+                             '(nao entra no H/V)')
+        self.v_each = QCheckBox('Curvas por janela')
+        self.v_lines = QCheckBox('Ressonancias / cortes')
+        for w, k in ((self.v_spec, 'spec'), (self.v_hv, 'hv'), (self.v_pz, 'show_pz'),
+                     (self.v_each, 'each'), (self.v_lines, 'lines')):
+            w.setChecked(bool(v[k]))
+            w.toggled.connect(lambda _: self.redraw())
+        self.v_lines.setToolTip('Pontilhado azul: ressonancias verticais da lamina '
+                                '(2n-1)c/4H; laranja: cortes dos modos guiados')
+        for w in (self.v_scale,):
+            w.currentIndexChanged.connect(lambda _: self.redraw())
+        for w in (self.v_from, self.v_to):
+            w.valueChanged.connect(lambda _: self.redraw())
+        self.v_font.valueChanged.connect(lambda _: self.redraw())
+        for t, w in (('Frequencia', self.v_scale), ('de', self.v_from),
+                     ('ate', self.v_to), ('Fonte', self.v_font)):
+            vrow.addWidget(QLabel(t))
+            vrow.addWidget(w)
+        vrow.addSpacing(12)
+        for w in (self.v_spec, self.v_hv, self.v_pz, self.v_each, self.v_lines):
+            vrow.addWidget(w)
+        vrow.addStretch(1)
+
+        bt = QHBoxLayout()
         b_png = QPushButton('Salvar PNG')
         b_png.clicked.connect(self.savePng)
         b_csv = QPushButton('Salvar CSV')
         b_csv.clicked.connect(self.saveCsv)
-        b_close = QPushButton('Fechar')
-        b_close.clicked.connect(self.close)
-        bt.addWidget(b_calc)
-        bt.addStretch(1)
         bt.addWidget(b_png)
         bt.addWidget(b_csv)
-        bt.addWidget(b_close)
-        lay.addLayout(bt)
-        self.resize(1000, 1080)
+        lv.addLayout(bt)
+        lv.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidget(left)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(left.sizeHint().width() + 24)
+
+        # ---- right: plot and result
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(4, 0, 0, 0)
+        self.fig = Figure(figsize=(10, 8))
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        rv.addLayout(vrow)
+        rv.addWidget(NavigationToolbar2QT(self.canvas, self))
+        rv.addWidget(self.canvas, 1)
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        rv.addWidget(self.result)
+
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(scroll)
+        split.addWidget(right)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        lay.addWidget(split, 1)
+        bc = QHBoxLayout()
+        bc.addStretch(1)
+        b_close = QPushButton('Fechar')
+        b_close.clicked.connect(self.close)
+        bc.addWidget(b_close)
+        lay.addLayout(bc)
+        scr = QApplication.primaryScreen()
+        if scr is not None:
+            g = scr.availableGeometry()
+            self.resize(int(g.width() * 0.9), int(g.height() * 0.9))
+        else:
+            self.resize(1500, 950)
 
     def params(self):
-        return dict(win=self.w_win.value(), overlap=self.w_ovl.value(),
+        return dict(join=self.w_join.isChecked(), win=self.w_win.value(),
+                    overlap=self.w_ovl.value(),
                     edge=self.w_edge.value(), fmin=self.w_fmin.value(),
                     fmax=self.w_fmax.value(), b=self.w_b.value(),
-                    reject=self.w_rej.value(), hmode=self.w_h.currentData(),
+                    reject=self.w_rej.value(), hcomb=self.w_h.currentData(),
                     search_min=self.w_smin.value(),
                     search_max=self.w_smax.value(), c_w=self.w_cw.value(),
-                    vp_b=self.w_vpb.value())
+                    vp_b=self.w_vpb.value(), view=self.view())
+
+    def view(self):
+        return dict(scale=self.v_scale.currentData(), vmin=self.v_from.value(),
+                    vmax=self.v_to.value(), font=self.v_font.value(),
+                    spec=self.v_spec.isChecked(), hv=self.v_hv.isChecked(),
+                    show_pz=self.v_pz.isChecked(), each=self.v_each.isChecked(),
+                    lines=self.v_lines.isChecked())
 
     def rec(self):
         return self.recs[max(0, self.combo.currentIndex())]
@@ -477,68 +597,96 @@ class NakamuraWindow(QDialog):
         if res is None:
             self.canvas.draw_idle()
             return
+        if self.on_result and res is not None:      # keep the view settings
+            res['params']['view'] = self.view()
+        v = self.view()
+        fsz = v['font']
         f, ok = res['f'], res['ok']
         has_p = res['pz_mean'] is not None
-        axs = self.fig.subplots(3 if has_p else 2, 1, sharex=True)
-        a0 = axs[0]
-        for c in 'PZCI':
-            if c in res['S']:
-                a0.semilogx(f, 10 * np.log10(np.median(res['S'][c][ok], 0) + 1e-30),
-                            color=COMP_COLOR[c], lw=1.6, label=COMP_NAME[c])
-        a0.set_ylabel('PSD [dB, unid. do dado]')
-        a0.legend(fontsize=8, loc='lower center', ncol=4)
-        a1 = axs[1]
-        if self.w_each.isChecked():
-            for h in res['hv'][ok]:
-                a1.semilogx(f, h, color='0.82', lw=0.3)
-        m, s = res['hv_mean'], res['hv_sig']
-        a1.fill_between(f, m * np.exp(-s), m * np.exp(s), color='#f4c7a8', alpha=0.7,
-                        label='± 1σ')
-        a1.semilogx(f, m, 'k', lw=2, label='H/V (media geometrica)')
-        fs0 = res['f0_sig']
-        a1.axvspan(res['f0'] / fs0, res['f0'] * fs0, color='#c2410c', alpha=0.12)
-        a1.axvline(res['f0'], color='#c2410c', lw=1.5,
-                   label='f0 = %.2f Hz, A0 = %.1f' % (res['f0'], res['A0']))
-        a1.set_ylabel('H/V')
-        a1.set_ylim(0, max(2.0, 1.6 * float(np.max(m * np.exp(s)))))
-        a1.legend(fontsize=8, loc='upper left')
-        if has_p:
-            a2 = axs[2]
+        show = dict(spec=v['spec'], hv=v['hv'], pz=v['show_pz'])
+        panels = [k for k in ('spec', 'hv', 'pz') if show[k] and (k != 'pz' or has_p)]
+        if not panels:
+            panels = ['hv']
+        ratios = {'spec': 1.0, 'hv': 1.6, 'pz': 1.0}
+        axs = self.fig.subplots(len(panels), 1, sharex=True, squeeze=False,
+                                gridspec_kw=dict(height_ratios=[ratios[k] for k in panels]))[:, 0]
+        ax = dict(zip(panels, axs))
+        lw = max(1.5, fsz / 7.0)
+        if 'spec' in ax:
+            a = ax['spec']
+            for c in 'PZCI':
+                if c in res['S']:
+                    a.plot(f, 10 * np.log10(np.median(res['S'][c][ok], 0) + 1e-30),
+                           color=COMP_COLOR[c], lw=lw, label=COMP_NAME[c])
+            a.set_ylabel('PSD [dB]', fontsize=fsz)
+            a.legend(fontsize=fsz * 0.85, loc='lower center', ncol=4)
+        if 'hv' in ax:
+            a = ax['hv']
+            if v['each']:
+                for h in res['hv'][ok]:
+                    a.plot(f, h, color='0.8', lw=0.4)
+            m, s = res['hv_mean'], res['hv_sig']
+            a.fill_between(f, m * np.exp(-s), m * np.exp(s), color='#f4c7a8',
+                           alpha=0.8, label='± 1σ')
+            a.plot(f, m, 'k', lw=lw * 1.4, label='H/V')
+            fs0 = res['f0_sig']
+            a.axvspan(res['f0'] / fs0, res['f0'] * fs0, color='#c2410c', alpha=0.10)
+            a.axvline(res['f0'], color='#c2410c', lw=lw,
+                      label='f0 = %.2f Hz   A0 = %.1f' % (res['f0'], res['A0']))
+            a.set_ylabel('H/V', fontsize=fsz)
+            top = float(np.max(m * np.exp(s)))
+            if v['each']:
+                top = max(top, float(np.percentile(res['hv'][ok], 98)))
+            a.set_ylim(0, max(2.0, 1.15 * top))
+            a.legend(fontsize=fsz * 0.85, loc='upper right')
+        if 'pz' in ax:
+            a = ax['pz']
             pm, ps = res['pz_mean'], res['pz_sig']
-            a2.fill_between(f, pm * np.exp(-ps), pm * np.exp(ps), color='#cfe0ec')
-            a2.semilogx(f, pm, color='#1f5f8b', lw=2)
-            a2.set_ylabel('P/Z (sem calibracao)')
-        axs[-1].set_xlabel('Frequencia [Hz]')
+            a.fill_between(f, pm * np.exp(-ps), pm * np.exp(ps), color='#cfe0ec')
+            a.plot(f, pm, color='#1f5f8b', lw=lw * 1.4)
+            a.set_ylabel('P/Z (sem calib.)', fontsize=fsz)
+        axs[-1].set_xlabel('Frequencia [Hz]', fontsize=fsz)
         p = res['params']
-        if self.w_lines.isChecked():
-            fr, cut = waterLines(rec['wdep'], p['c_w'], p['vp_b'], res['fmax'])
+        x0 = v['vmin'] if v['vmin'] > 0 else res['fmin']
+        x1 = v['vmax'] if v['vmax'] > 0 else res['fmax']
+        if x1 <= x0:
+            x0, x1 = res['fmin'], res['fmax']
+        if v['lines']:
+            fr, cut = waterLines(rec['wdep'], p['c_w'], p['vp_b'], x1)
             fr, cut = fr[:3], cut[:3]                  # the first three of each
             for a in axs:
                 for x in fr:
-                    a.axvline(x, color='#0f5f7a', ls=':', lw=1)
+                    a.axvline(x, color='#0f5f7a', ls=':', lw=1.2)
                 for x in cut:
-                    a.axvline(x, color='#c2410c', ls=':', lw=1)
+                    a.axvline(x, color='#c2410c', ls=':', lw=1.2)
         for a in axs:
+            a.set_xscale(v['scale'])
+            a.set_xlim(x0, x1)
             a.grid(True, which='both', alpha=0.3)
-            a.set_xlim(res['fmin'], res['fmax'])
+            a.tick_params(labelsize=fsz * 0.9)
+        if v['scale'] == 'log':
+            from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
+            ticks = [t for t in (0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 1, 1.5,
+                                 2, 3, 5, 7, 10, 20, 50, 100) if x0 <= t <= x1]
+            axs[-1].xaxis.set_major_locator(FixedLocator(ticks))
+            axs[-1].xaxis.set_major_formatter(FuncFormatter(lambda t, _: '%g' % t))
+            axs[-1].xaxis.set_minor_formatter(NullFormatter())
         t0 = datetime.datetime.utcfromtimestamp(float(rec['t'].min()))
-        a0.set_title('OBN %s (L%d N%d) -- %s -- %d/%d janelas de %.0f s\n'
-                     'pontilhado azul: ressonancias da lamina (2n-1)c/4H; '
-                     'laranja: cortes dos modos guiados'
-                     % (rec['id'], rec['line'], rec['node'],
-                        t0.strftime('%Y-%m-%d dia %j %H:%M'), res['used'],
-                        res['nwin'], p['win']), fontsize=9)
+        axs[0].set_title('OBN %s (L%d N%d)   %s   %d/%d janelas de %.0f s'
+                         % (rec['id'], rec['line'], rec['node'],
+                            t0.strftime('%Y-%m-%d dia %j %H:%M'), res['used'],
+                            res['nwin'], p['win']), fontsize=fsz)
         self.fig.tight_layout()
         self.canvas.draw_idle()
         crit = criteria(res)
-        txt = ('<b>f0 = %.3f Hz</b> (picos por janela: ×/÷ %.2f)  &nbsp; '
-               '<b>A0 = %.2f</b> (σ ×%.2f)  &nbsp; janelas %d de %d'
-               % (res['f0'], res['f0_sig'], res['A0'], res['A0_sig'],
-                  res['used'], res['nwin']))
+        txt = ('<span style="font-size:%dpt"><b>f0 = %.3f Hz</b> (picos por janela: '
+               '×/÷ %.2f) &nbsp; <b>A0 = %.2f</b> (σ ×%.2f) &nbsp; janelas %d de %d'
+               % (max(10, fsz - 2), res['f0'], res['f0_sig'], res['A0'],
+                  res['A0_sig'], res['used'], res['nwin']))
         txt += '<br>SESAME: ' + ' &nbsp; '.join(
             ('<span style="color:%s">%s %s</span>'
              % ('#007a3d' if okc else '#b00020', '✔' if okc else '✘', t))
-            for t, okc in crit)
+            for t, okc in crit) + '</span>'
         self.result.setText(txt)
 
     def _base(self):

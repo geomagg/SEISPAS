@@ -138,18 +138,30 @@ a janela, um OBN por vez (combo quando o arquivo tem varios).
 
 - **Componentes:** cabecalho `SENSOR` (11 hidrofone, 12 geofone vertical,
   13 crossline, 14 inline) ou, sem ele, `chan` 1-4 na mesma ordem.
-- **Janelas** de 30 s (padrao) **dentro de cada traco**, descartando 0,25 s
-  em cada ponta: dados reamostrados traco a traco tem efeito de borda nas
-  primeiras/ultimas amostras, e nenhuma janela atravessa a emenda entre
-  registros. Nao precisa reamostrar antes: funciona em qualquer dt.
+- **Juntar tracos contiguos** (padrao): registros que encaixam no tempo
+  (inicio seguinte = inicio + duracao, sem buraco) viram um traco longo,
+  lido janela a janela (muitas horas cabem na memoria). Assim a janela pode
+  ser maior que um registro: use 120-200 s para o f0 e abaixo de 0,3 Hz
+  (janela de 30 s vaza energia em 0,1 Hz). Registros com buraco ou
+  reamostrados traco a traco (duracao != passo) nao sao juntados.
+- **Janelas** dentro de cada trecho continuo, descartando 0,25 s em cada
+  ponta (efeito de borda de reamostragem traco a traco). Nao precisa
+  reamostrar antes: use o dado em 2 ms.
 - Rejeicao de janelas com RMS de Z/H acima de k x mediana (transientes).
-- Welch (Hann) + suavizacao Konno-Ohmachi (b = 40); H = media quadratica,
-  geometrica (SESAME) ou soma vetorial das horizontais; H/V por janela,
+- Welch (Hann) + suavizacao Konno-Ohmachi (b = 40, kernel truncado em
+  |b log10(f/fc)| <= 2 pi: as caudas vazariam a energia alta do geofone
+  para as baixas frequencias); H = soma vetorial
+  sqrt(C²+I²) (padrao), media quadratica sqrt((C²+I²)/2) ou geometrica
+  sqrt(C·I) (SESAME); H/V por janela,
   media geometrica e +-1 sigma; f0 = pico da media na faixa de busca.
-- **P/Z** = hidrofone / Z, sem calibracao (so a forma vale).
+- **P/Z** = hidrofone / Z, sem calibracao: so diagnostico, desligado por
+  padrao (o hidrofone nao entra no H/V).
 - Linhas pontilhadas: ressonancias verticais da lamina (2n-1)c/4H e cortes
   dos modos guiados (Vp do fundo editavel) -- para nao confundir com f0.
 - Criterios SESAME (f0 > 10/lw, nc > 200, sigma_A < 2, A0 > 2) na janela.
+- **Grafico** (linha acima do plot): frequencia linear ou logaritmica,
+  faixa de visualizacao (de/ate), tamanho da fonte e quais paineis mostrar
+  (espectros, H/V, P/Z, curvas por janela, ressonancias/cortes); fica salvo.
 - **Salvar PNG / CSV:** `NOISE/NAKAMURA/HV_<id>_<anodia>_<hhmm>.*`.
 
 No fundo do mar o pico do H/V acompanha o vale do Z (elipticidade da onda

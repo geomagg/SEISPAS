@@ -5632,7 +5632,7 @@ class MainWindow(QMainWindow):
 
     def _hvResult(self, rec, res):
         """After each H/V: keep the parameters and put f0/A0 on the layer."""
-        self.noiseSettings['hv_params'] = dict(res['params'])
+        self.noiseSettings['hv_params'] = res['params']   # view kept up to date
         if getattr(self, '_hvRecs', None) is None:
             return
         self._hvResults[rec['id']] = (round(res['f0'], 4), round(res['A0'], 3))
