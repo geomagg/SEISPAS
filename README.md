@@ -20,6 +20,7 @@ snapshots e projetos.
 | `fmar.png` / `curves.png` / `gather.png` | Icones (do nodesqc) dos botoes Batimetria, Curvas de nivel e Plotar ruido |
 | `map_panels.py` | Caixas flutuantes sobre o mapa (Layer Order e Legenda): mover, esticar, fechar |
 | `vsg_plot.py` | Plotar VSG: indice dos VSGs de `NOISE/VSG/<arquivo>` por fonte virtual (cabecalho `vsg`), janela com o VSG (densidade/wiggle) e a imagem de dispersao D(f, c) por phase-shift stacking, com cortes f_n, alpha_w, c_Sch e aliasing sobrepostos |
+| `nakamura.py` | Nakamura H/V de um OBN 4C (botao **H/V** e Computation > Nakamura H/V): le o `.cseis` 4C (SENSOR 11 hidrofone, 12 Z, 13 crossline, 14 inline; sem SENSOR, chan 1-4), janelas dentro de cada traco (descarta a borda), rejeicao de transientes, Welch + Konno-Ohmachi, H/V (media geometrica +- sigma), P/Z, espectros, f0/A0 com criterios SESAME; PNG/CSV em `NOISE/NAKAMURA` |
 | `map_tool.py` | Ferramentas de mapa reutilizaveis: `ConnectTool` (distancia/azimute), `infoTool` (identificar feicao), `RectSelectTool`/`CircleSelectTool`/`PointPickTool`/`MoveSelectionTool` (prontas para quando o projeto precisar de selecao/edicao de pontos -- nao usadas no template ainda) |
 | `icons.py` / `icons.qrc` | Recursos Qt compilados (icones do menu/toolbar) -- `icons.qrc` e a fonte, `icons.py` e o resultado de `pyrcc5 icons.qrc -o icons.py` |
 | `coppe.png` | Logo COPPE/UFRJ desenhado no canto inferior esquerdo do mapa (compilado no `icons.py`; aparece tambem nos snapshots) |
@@ -127,6 +128,33 @@ Dois botoes no fim da barra de ferramentas:
   espaco/setas/1-9, ou **Grade** com G); **Renomear** (ou duplo clique);
   **Apagar** (ou tecla Delete); abrir no visualizador do sistema ou abrir a
   pasta.
+
+## Nakamura H/V (OBN 4C)
+
+Botao **H/V** da barra (ou Computation > Nakamura H/V (OBN 4C)...):
+escolha um `.cseis` com as 4 componentes de um ou mais OBNs. O OBN aparece
+no mapa (losango roxo, com `f0` e `A0` na tabela depois do calculo) e abre
+a janela, um OBN por vez (combo quando o arquivo tem varios).
+
+- **Componentes:** cabecalho `SENSOR` (11 hidrofone, 12 geofone vertical,
+  13 crossline, 14 inline) ou, sem ele, `chan` 1-4 na mesma ordem.
+- **Janelas** de 30 s (padrao) **dentro de cada traco**, descartando 0,25 s
+  em cada ponta: dados reamostrados traco a traco tem efeito de borda nas
+  primeiras/ultimas amostras, e nenhuma janela atravessa a emenda entre
+  registros. Nao precisa reamostrar antes: funciona em qualquer dt.
+- Rejeicao de janelas com RMS de Z/H acima de k x mediana (transientes).
+- Welch (Hann) + suavizacao Konno-Ohmachi (b = 40); H = media quadratica,
+  geometrica (SESAME) ou soma vetorial das horizontais; H/V por janela,
+  media geometrica e +-1 sigma; f0 = pico da media na faixa de busca.
+- **P/Z** = hidrofone / Z, sem calibracao (so a forma vale).
+- Linhas pontilhadas: ressonancias verticais da lamina (2n-1)c/4H e cortes
+  dos modos guiados (Vp do fundo editavel) -- para nao confundir com f0.
+- Criterios SESAME (f0 > 10/lw, nc > 200, sigma_A < 2, A0 > 2) na janela.
+- **Salvar PNG / CSV:** `NOISE/NAKAMURA/HV_<id>_<anodia>_<hhmm>.*`.
+
+No fundo do mar o pico do H/V acompanha o vale do Z (elipticidade da onda
+de interface perto da ressonancia do sedimento); f0 ~ Vs/(4 h_sed) e so
+ordem de grandeza.
 
 ## Persistencia
 

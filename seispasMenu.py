@@ -44,6 +44,7 @@ import snapshots
 import seafloor
 import noise
 import vsg_plot
+import nakamura
 import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
 
 # ---------------------------------------------------------------------------
@@ -194,6 +195,7 @@ NOISE_DEFAULTS = dict(kind='drilling', x=None, y=None, depth=10.0, f0=8.0,
                       beam_mode='strong', beam_phase=True, beam_margin=None,
                       beam_cell=None,
                       file_kind=None, data_file='', data_file_obn='', data_file_prm='',
+                      hv_file='', hv_params=None,
                       vsg_masters='line', vsg_line=None, vsg_step=1,
                       vsg_rcv='line', vsg_radius=5000.0, vsg_sym=False,
                       vsg_maxlag=None,
@@ -1209,6 +1211,11 @@ class MainWindow(QMainWindow):
             self.computeNoiseBeamforming,
             tip='Mapa de potencia (beamforming focado) das posicoes possiveis '
                 'da fonte -- cuidado com aliasing e tempo de calculo')
+        compMenu.addSeparator()
+        self._addMenuAction(compMenu, 'Nakamura H/V (OBN 4C)...',
+            lambda _=False: self.nakamuraHV(),
+            tip='H/V e P/Z do ruido ambiente de um OBN 4C (.cseis com '
+                'hidrofone, Z, crossline e inline): f0 e A0 com criterios SESAME')
 
         # Modelagem de Ruido
         noiseMenu = menubar.addMenu('Modelagem de Ruido')
@@ -1325,6 +1332,7 @@ class MainWindow(QMainWindow):
         self._dataSelListeners = []     # open Plotar dado dialogs
         self._vsgIndex = None
         self._vsgWin = None
+        self._hvWin = None
 
         self.actionPan = self._addToolAction(
             "pan.png", 'Pan', "Ctrl+1", 'Pan mode', tool=self.tool_pan_tool)
@@ -1425,6 +1433,13 @@ class MainWindow(QMainWindow):
             'referencia (fonte virtual); opcional a imagem de dispersao D(f, c)')
         self.actionPlotVSG.triggered.connect(lambda: self.plotVSG())
         self.toolbar.addAction(self.actionPlotVSG)
+        self.actionHV = QAction(self._letterIcon('H/V', '#6a1b9a'),
+                                'Nakamura H/V (OBN 4C)', self)
+        self.actionHV.setStatusTip(
+            'Nakamura: carregar um .cseis 4C (hidrofone, Z, crossline, inline) '
+            'e calcular H/V, P/Z e espectros, um OBN por vez')
+        self.actionHV.triggered.connect(lambda: self.nakamuraHV())
+        self.toolbar.addAction(self.actionHV)
         self.actionSeaView = QAction(self._letterIcon('SV', '#b45000'),
                                      'Abrir o SeaView', self)
         self.actionSeaView.setStatusTip(
@@ -5539,6 +5554,91 @@ class MainWindow(QMainWindow):
             "estrela verde); cada clique plota outro VSG", 20000)
         self._vsgWin.show()
         self._vsgWin.select(0)
+
+    def nakamuraHV(self):
+        """ Computation > Nakamura H/V (OBN 4C), toolbar H/V: choose a .cseis
+        with the 4 components of one or more OBNs (SENSOR 11 hidrofone, 12 Z,
+        13 crossline, 14 inline; or chan 1-4), show the OBNs on the map and
+        open nakamura.NakamuraWindow (one OBN at a time; PNG/CSV to
+        <Work Directory>/NOISE/NAKAMURA). """
+        title = 'Nakamura H/V'
+        cfg = self.noiseSettings
+        last = cfg.get('hv_file') or ''
+        start = last if os.path.isfile(last) else self._dataDir('obn')
+        if not os.path.isdir(os.path.dirname(start) if os.path.isfile(start) else start):
+            start = self.output_dir or self.input_dir or APP_DIR
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Dado 4C (hidrofone, Z, crossline, inline) -- .cseis', start,
+            'SeaSeis (*.cseis);;Todos (*)', options=QFileDialog.DontUseNativeDialog)
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            recs = nakamura.read4C(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, title, "Nao foi possivel ler o dado 4C:\n%s" % e)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        cfg['hv_file'] = path
+        base = self._noiseDir()
+        if base is None:
+            return
+        self._hvLayer(recs, path)
+        pt = QgsPointXY(recs[0]['x'], recs[0]['y'])
+        if not self.map_canvas.extent().contains(pt):   # bring the OBN into view
+            self.map_canvas.setCenter(pt)
+            self.refreshCanvas()
+        if self._hvWin is not None:
+            try:
+                self._hvWin.close()
+            except RuntimeError:
+                pass
+        self._hvWin = nakamura.NakamuraWindow(
+            self, recs, os.path.join(base, 'NAKAMURA'),
+            params=cfg.get('hv_params'), on_result=self._hvResult)
+        self._hvWin.destroyed.connect(self._hvClosed)
+        self._hvWin.show()
+        self._hvWin.recompute()
+
+    def _hvClosed(self, *_):
+        self._hvWin = None
+
+    def _hvLayer(self, recs, path, results=None):
+        """Map layer of the 4C OBNs of the file (f0, A0 once computed)."""
+        results = results or {}
+        lay = self._memLayer('Point', [('id', QVariant.String),
+                                       ('linha', QVariant.Int),
+                                       ('node', QVariant.Int),
+                                       ('lamina', QVariant.Double),
+                                       ('f0', QVariant.Double),
+                                       ('A0', QVariant.Double)])
+        feats = []
+        for r in recs:
+            f = QgsFeature(lay.fields())
+            f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(r['x'], r['y'])))
+            f0, a0 = results.get(r['id'], (None, None))
+            f.setAttributes([r['id'], r['line'], r['node'], r['wdep'], f0, a0])
+            feats.append(f)
+        lay.dataProvider().addFeatures(feats)
+        lay.updateExtents()
+        self._hvRecs, self._hvPath = recs, path
+        self._hvResults = dict(results)
+        self._addGeneratedLayer(
+            'hv_obn', 'OBN 4C (Nakamura) -- %s' % os.path.basename(path), lay,
+            path, 'point', style=dict(color=QColor('#6a1b9a'), size=4.0,
+                                      shape='diamond'))
+        self.refreshCanvas()
+
+    def _hvResult(self, rec, res):
+        """After each H/V: keep the parameters and put f0/A0 on the layer."""
+        self.noiseSettings['hv_params'] = dict(res['params'])
+        if getattr(self, '_hvRecs', None) is None:
+            return
+        self._hvResults[rec['id']] = (round(res['f0'], 4), round(res['A0'], 3))
+        self._hvLayer(self._hvRecs, self._hvPath, self._hvResults)
+        self.statusbar.showMessage('Nakamura OBN %s: f0 = %.3f Hz, A0 = %.2f'
+                                   % (rec['id'], res['f0'], res['A0']), 15000)
 
     def _vsgSourcesLayer(self, index):
         fields = [('vsg', QVariant.String), ('linha', QVariant.Int),
