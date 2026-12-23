@@ -33,6 +33,7 @@ drawn on the plots to avoid confusing them with f0.
 import os
 import csv
 import datetime
+import warnings
 
 import numpy as np
 from PyQt5.QtCore import Qt
@@ -53,7 +54,10 @@ H_MODES = (('sum', 'Soma vetorial  sqrt(C²+I²)'),
            ('geom', 'Media geometrica  sqrt(C·I)  (SESAME)'))
 
 VIEW_DEFAULTS = dict(scale='linear', vmin=0.0, vmax=3.0, font=13, spec=True,
-                     hv=True, show_pz=False, each=False, lines=True)
+                     hv=True, show_pz=False, each=False, lines=True,
+                     overlay=False)
+CALC_KEYS = ('join', 'win', 'overlap', 'edge', 'fmin', 'fmax', 'b', 'reject',
+             'hcomb', 'search_min', 'search_max')
 
 DEFAULTS = dict(join=True, win=30.0, overlap=50.0, edge=0.25, fmin=0.08, fmax=5.0,
                 b=40.0, reject=3.0, hcomb='sum', search_min=0.2,
@@ -74,7 +78,10 @@ def read4C(path):
     time of each trace, s) -- the 4 components on the same traces (the
     times present in all of them). Raises ValueError if a receiver
     lacks Z, C or I. """
-    data, fs, h = noise.readCseis(path, mmap=True)
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter('always')
+        data, fs, h = noise.readCseis(path, mmap=True)
+    warn = '; '.join(str(w.message) for w in wl)
     n = data.shape[0]
     sensor = _hcol(h, ('SENSOR', 'sensor'))
     chan = _hcol(h, ('chan',))
@@ -137,10 +144,31 @@ def read4C(path):
                         x=float(rx[r0[0]]), y=float(ry[r0[0]]),
                         wdep=float(np.median(wdep[r0])), fs=float(fs),
                         rows=sel, t=t[r0], ns=data.shape[1],
-                        data=data, path=path))
+                        data=data, path=path, warn=warn))
     if not out:
         raise ValueError("nenhum receptor 4C no arquivo")
     return out
+
+
+def readMany(paths):
+    """ read4C of several files: (receivers sorted by line and node,
+    errors [(path, message)]). A receiver id repeated in another file gets
+    the suffix #2, #3... (e.g. another day of the same OBN). """
+    recs, errs, seen = [], [], {}
+    for p in paths:
+        try:
+            rr = read4C(p)
+        except (OSError, ValueError) as e:
+            errs.append((p, str(e)))
+            continue
+        for r in rr:
+            k = seen.get(r['id'], 0) + 1
+            seen[r['id']] = k
+            if k > 1:
+                r['id'] = '%s#%d' % (r['id'], k)
+            recs.append(r)
+    recs.sort(key=lambda r: (r['line'], r['node'], r['id']))
+    return recs, errs
 
 
 def describe(rec):
@@ -156,7 +184,8 @@ def describe(rec):
             % (rec['id'], rec['line'], rec['node'], rec['wdep'],
                t0.strftime('%Y-%m-%d (dia %j) %H:%M:%S'), t1.strftime('%H:%M:%S'),
                len(t), rec['ns'] / rec['fs'], 1000.0 / rec['fs'], len(sg),
-               longest / 60.0, '' if 'P' in rec['rows'] else '  |  sem hidrofone'))
+               longest / 60.0, '' if 'P' in rec['rows'] else '  |  sem hidrofone')
+            + ('  |  ATENCAO: ' + rec['warn'] if rec.get('warn') else ''))
 
 
 # ---------------------------------------------------------------- spectra
@@ -372,12 +401,52 @@ def saveCsv(path, rec, res):
                        + ['%.2f' % psd[c][i] for c in comps])
 
 
+def saveSummary(path, recs, results):
+    """ One row per computed OBN: position, depth, f0, A0, spreads,
+    windows, SESAME (4 criteria), file. """
+    with open(path, 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(['id', 'linha', 'node', 'x', 'y', 'lamina_m', 'f0_Hz',
+                    'f0_sig', 'A0', 'A0_sig', 'janelas', 'usadas',
+                    'sesame_ok', 'arquivo'])
+        for i, r in enumerate(recs):
+            res = results.get(i)
+            if res is None:
+                continue
+            crit = criteria(res)
+            w.writerow([r['id'], r['line'], r['node'], '%.1f' % r['x'],
+                        '%.1f' % r['y'], '%.1f' % r['wdep'], '%.4f' % res['f0'],
+                        '%.3f' % res['f0_sig'], '%.3f' % res['A0'],
+                        '%.3f' % res['A0_sig'], res['nwin'], res['used'],
+                        '%d/%d' % (sum(bool(c) for _, c in crit), len(crit)),
+                        os.path.basename(r['path'])])
+
+
+def saveCurves(path, recs, results):
+    """ H/V mean of every computed OBN on a common frequency axis (the one
+    of the first; the others interpolated in log f). """
+    idx = [i for i in range(len(recs)) if results.get(i) is not None]
+    if not idx:
+        return
+    f = results[idx[0]]['f']
+    with open(path, 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(['f_Hz'] + ['HV_%s' % recs[i]['id'] for i in idx])
+        cols = [np.interp(np.log(f), np.log(results[i]['f']), results[i]['hv_mean'],
+                          left=np.nan, right=np.nan) for i in idx]
+        for k in range(len(f)):
+            w.writerow(['%.5f' % f[k]] + ['%.4f' % c[k] for c in cols])
+
+
 # ---------------------------------------------------------------- window
 class NakamuraWindow(QDialog):
-    """ Non-modal window: receiver combo (one OBN at a time), parameters,
-    plots (spectra, H/V with +-1 sigma and the per-window curves, P/Z)
-    and the SESAME checks; Salvar PNG/CSV to `out_dir`. `on_result`(rec,
-    res) is called after each computation (map layer of the app). """
+    """ Non-modal window: receiver combo (one OBN at a time, or Calcular
+    todos for the batch), parameters, plots (spectra, H/V with +-1 sigma
+    and the per-window curves, P/Z, the other OBNs overlaid) and the
+    SESAME checks; Salvar PNG/CSV and the summary of all OBNs to
+    `out_dir`. Results are kept per OBN while the calculation parameters
+    stay the same. `on_result`(rec, res) is called after each computation
+    (map layer of the app). """
 
     def __init__(self, parent, recs, out_dir, params=None, on_result=None):
         super().__init__(parent)
@@ -391,6 +460,7 @@ class NakamuraWindow(QDialog):
         self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint)
         self.recs, self.out_dir, self.on_result = recs, out_dir, on_result
         self.res = None
+        self.results = {}                  # combo index -> res (same params)
         p = dict(DEFAULTS, **(params or {}))
         v = dict(VIEW_DEFAULTS, **(p.get('view') or {}))
         lay = QVBoxLayout(self)
@@ -400,8 +470,9 @@ class NakamuraWindow(QDialog):
         self.combo = QComboBox()
         for r in recs:
             self.combo.addItem('%s  (L%d N%d)' % (r['id'], r['line'], r['node']))
-        self.combo.currentIndexChanged.connect(lambda _: self.recompute())
+        self.combo.currentIndexChanged.connect(lambda _: self.showCurrent())
         top.addWidget(self.combo, 1)
+        top.addWidget(QLabel('%d OBN(s)' % len(recs)))
         lay.addLayout(top)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -466,6 +537,12 @@ class NakamuraWindow(QDialog):
         b_calc.setDefault(True)
         b_calc.clicked.connect(self.recompute)
         form.addRow(b_calc)
+        b_all = QPushButton('Calcular todos')
+        b_all.setToolTip('Calcula o H/V de todos os OBNs da lista com estes '
+                         'parametros (f0/A0 no mapa)')
+        b_all.clicked.connect(self.computeAll)
+        b_all.setEnabled(len(recs) > 1)
+        form.addRow(b_all)
         lv.addWidget(box)
 
         vrow = QHBoxLayout()
@@ -487,8 +564,12 @@ class NakamuraWindow(QDialog):
                              '(nao entra no H/V)')
         self.v_each = QCheckBox('Curvas por janela')
         self.v_lines = QCheckBox('Ressonancias / cortes')
+        self.v_over = QCheckBox('Sobrepor OBNs')
+        self.v_over.setToolTip('Desenha o H/V medio dos outros OBNs ja '
+                               'calculados (Calcular todos), com os mesmos parametros')
         for w, k in ((self.v_spec, 'spec'), (self.v_hv, 'hv'), (self.v_pz, 'show_pz'),
-                     (self.v_each, 'each'), (self.v_lines, 'lines')):
+                     (self.v_each, 'each'), (self.v_lines, 'lines'),
+                     (self.v_over, 'overlay')):
             w.setChecked(bool(v[k]))
             w.toggled.connect(lambda _: self.redraw())
         self.v_lines.setToolTip('Pontilhado azul: ressonancias verticais da lamina '
@@ -503,7 +584,8 @@ class NakamuraWindow(QDialog):
             vrow.addWidget(QLabel(t))
             vrow.addWidget(w)
         vrow.addSpacing(12)
-        for w in (self.v_spec, self.v_hv, self.v_pz, self.v_each, self.v_lines):
+        for w in (self.v_spec, self.v_hv, self.v_pz, self.v_each, self.v_lines,
+                  self.v_over):
             vrow.addWidget(w)
         vrow.addStretch(1)
 
@@ -515,6 +597,11 @@ class NakamuraWindow(QDialog):
         bt.addWidget(b_png)
         bt.addWidget(b_csv)
         lv.addLayout(bt)
+        b_sum = QPushButton('Salvar resumo (todos)')
+        b_sum.setToolTip('CSV com f0, A0 e SESAME de cada OBN calculado e '
+                         'CSV com as curvas H/V de todos')
+        b_sum.clicked.connect(self.saveSummary)
+        lv.addWidget(b_sum)
         lv.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidget(left)
@@ -569,13 +656,47 @@ class NakamuraWindow(QDialog):
                     vmax=self.v_to.value(), font=self.v_font.value(),
                     spec=self.v_spec.isChecked(), hv=self.v_hv.isChecked(),
                     show_pz=self.v_pz.isChecked(), each=self.v_each.isChecked(),
-                    lines=self.v_lines.isChecked())
+                    lines=self.v_lines.isChecked(), overlay=self.v_over.isChecked())
 
     def rec(self):
         return self.recs[max(0, self.combo.currentIndex())]
 
+    def _calc(self):
+        p = self.params()
+        return {k: p[k] for k in CALC_KEYS}
+
+    def _valid(self, i):
+        """Result of OBN i if computed with the current parameters."""
+        res = self.results.get(i)
+        if res is None:
+            return None
+        c = self._calc()
+        return res if all(res['params'].get(k) == c[k] for k in CALC_KEYS) else None
+
+    def _label(self, i):
+        r = self.recs[i]
+        res = self._valid(i)
+        t = '%s  (L%d N%d)' % (r['id'], r['line'], r['node'])
+        if res is not None:
+            t += '   f0 %.2f Hz  A0 %.1f' % (res['f0'], res['A0'])
+        if r.get('warn'):
+            t += '   [incompleto]'
+        self.combo.setItemText(i, t)
+
+    def showCurrent(self):
+        """Combo change: the stored result if still valid, else compute."""
+        i = max(0, self.combo.currentIndex())
+        res = self._valid(i)
+        if res is None:
+            self.recompute()
+            return
+        self.res = res
+        self.info.setText(describe(self.rec()))
+        self.redraw()
+
     def recompute(self):
         from PyQt5.QtWidgets import QApplication
+        i = max(0, self.combo.currentIndex())
         rec = self.rec()
         self.info.setText(describe(rec))
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -587,9 +708,51 @@ class NakamuraWindow(QDialog):
             return
         finally:
             QApplication.restoreOverrideCursor()
+        self.results[i] = self.res
+        self._label(i)
         self.redraw()
         if self.on_result:
             self.on_result(rec, self.res)
+
+    def computeAll(self):
+        """Batch: every OBN of the list with the current parameters."""
+        from PyQt5.QtWidgets import QProgressDialog, QApplication
+        todo = [i for i in range(len(self.recs)) if self._valid(i) is None]
+        if not todo:
+            self.redraw()
+            return
+        dlg = QProgressDialog('Nakamura H/V...', 'Parar', 0, len(todo), self)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        errs = []
+        p = self.params()
+        for n, i in enumerate(todo):
+            r = self.recs[i]
+            dlg.setValue(n)
+            dlg.setLabelText('OBN %s (L%d N%d)  --  %d de %d'
+                             % (r['id'], r['line'], r['node'], n + 1, len(todo)))
+            QApplication.processEvents()
+            if dlg.wasCanceled():
+                break
+            try:
+                res = compute(r, p)
+            except (ValueError, OSError) as e:
+                errs.append('%s: %s' % (r['id'], e))
+                continue
+            self.results[i] = res
+            self._label(i)
+            if self.on_result:
+                self.on_result(r, res)
+        dlg.setValue(len(todo))
+        cur = max(0, self.combo.currentIndex())
+        if self._valid(cur) is not None:
+            self.res = self.results[cur]
+        if not self.v_over.isChecked():
+            self.v_over.setChecked(True)          # redraws
+        else:
+            self.redraw()
+        if errs:
+            QMessageBox.warning(self, 'Nakamura', 'Sem resultado:\n' + '\n'.join(errs))
 
     def redraw(self):
         res, rec = self.res, self.rec()
@@ -626,8 +789,20 @@ class NakamuraWindow(QDialog):
                 for h in res['hv'][ok]:
                     a.plot(f, h, color='0.8', lw=0.4)
             m, s = res['hv_mean'], res['hv_sig']
+            others = []
+            if v['overlay']:
+                cur = max(0, self.combo.currentIndex())
+                others = [i for i in range(len(self.recs))
+                          if i != cur and self._valid(i) is not None]
+                cmap = __import__('matplotlib').colormaps['viridis']
+                for n, i in enumerate(others):
+                    o, r = self.results[i], self.recs[i]
+                    a.plot(o['f'], o['hv_mean'], lw=lw * 0.8, alpha=0.85,
+                           color=cmap(n / max(1, len(others) - 1) * 0.9),
+                           label='L%d N%d' % (r['line'], r['node'])
+                           if len(others) <= 12 else None)
             a.fill_between(f, m * np.exp(-s), m * np.exp(s), color='#f4c7a8',
-                           alpha=0.8, label='± 1σ')
+                           alpha=0.8 if not others else 0.5, label='± 1σ')
             a.plot(f, m, 'k', lw=lw * 1.4, label='H/V')
             fs0 = res['f0_sig']
             a.axvspan(res['f0'] / fs0, res['f0'] * fs0, color='#c2410c', alpha=0.10)
@@ -635,10 +810,13 @@ class NakamuraWindow(QDialog):
                       label='f0 = %.2f Hz   A0 = %.1f' % (res['f0'], res['A0']))
             a.set_ylabel('H/V', fontsize=fsz)
             top = float(np.max(m * np.exp(s)))
+            for i in others:
+                top = max(top, float(np.max(self.results[i]['hv_mean'])))
             if v['each']:
                 top = max(top, float(np.percentile(res['hv'][ok], 98)))
             a.set_ylim(0, max(2.0, 1.15 * top))
-            a.legend(fontsize=fsz * 0.85, loc='upper right')
+            a.legend(fontsize=fsz * 0.85 if len(others) <= 4 else fsz * 0.7,
+                     loc='upper right', ncol=1 if len(others) <= 4 else 2)
         if 'pz' in ax:
             a = ax['pz']
             pm, ps = res['pz_mean'], res['pz_sig']
@@ -706,6 +884,26 @@ class NakamuraWindow(QDialog):
             QMessageBox.warning(self, 'Nakamura', str(e))
             return
         QMessageBox.information(self, 'Nakamura', 'Salvo:\n%s' % path)
+
+    def saveSummary(self):
+        idx = [i for i in range(len(self.recs)) if self._valid(i) is not None]
+        if not idx:
+            QMessageBox.information(self, 'Nakamura', 'Nenhum OBN calculado com '
+                                    'estes parametros (use Calcular todos).')
+            return
+        os.makedirs(self.out_dir, exist_ok=True)
+        stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        res = {i: self.results[i] for i in idx}
+        p1 = os.path.join(self.out_dir, 'HV_resumo_%s.csv' % stamp)
+        p2 = os.path.join(self.out_dir, 'HV_curvas_%s.csv' % stamp)
+        try:
+            saveSummary(p1, self.recs, res)
+            saveCurves(p2, self.recs, res)
+        except OSError as e:
+            QMessageBox.warning(self, 'Nakamura', str(e))
+            return
+        QMessageBox.information(self, 'Nakamura', 'Salvo (%d OBNs):\n%s\n%s'
+                                % (len(idx), p1, p2))
 
     def saveCsv(self):
         if self.res is None:

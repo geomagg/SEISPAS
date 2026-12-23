@@ -132,9 +132,22 @@ Dois botoes no fim da barra de ferramentas:
 ## Nakamura H/V (OBN 4C)
 
 Botao **H/V** da barra (ou Computation > Nakamura H/V (OBN 4C)...):
-escolha um `.cseis` com as 4 componentes de um ou mais OBNs. O OBN aparece
-no mapa (losango roxo, com `f0` e `A0` na tabela depois do calculo) e abre
-a janela, um OBN por vez (combo quando o arquivo tem varios).
+escolha um ou mais `.cseis` (Ctrl/Shift no dialogo) com as 4 componentes
+de um ou mais OBNs. Os OBNs aparecem no mapa (losango roxo, com `f0` e `A0`
+na tabela depois do calculo) e abre a janela, um OBN por vez no combo
+(ordenado por linha e node; o combo mostra f0/A0 de quem ja foi calculado).
+
+- **Calcular todos:** H/V de todos os OBNs da lista com os parametros
+  atuais (barra de progresso, Parar); f0/A0 vao para o mapa. Os resultados
+  ficam guardados enquanto os parametros de calculo nao mudam: trocar de
+  OBN no combo nao recalcula.
+- **Sobrepor OBNs** (Grafico): H/V medio dos outros OBNs calculados sobre o
+  OBN atual.
+- **Salvar resumo (todos):** `NOISE/NAKAMURA/HV_resumo_<data>.csv` (id,
+  linha, node, x, y, lamina, f0, A0, spreads, janelas, SESAME) e
+  `HV_curvas_<data>.csv` (H/V medio de cada OBN numa grade comum).
+- **Arquivo incompleto** (ultimo traco cortado, gravacao interrompida): sao
+  usados so os tracos inteiros, com aviso; o combo marca `[incompleto]`.
 
 - **Componentes:** cabecalho `SENSOR` (11 hidrofone, 12 geofone vertical,
   13 crossline, 14 inline) ou, sem ele, `chan` 1-4 na mesma ordem.

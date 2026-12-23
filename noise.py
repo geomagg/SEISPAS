@@ -26,6 +26,7 @@ import re
 import shutil
 import struct
 import time
+import warnings
 
 import numpy as np
 
@@ -1062,7 +1063,12 @@ def readCseis(path, mmap=False):
         dtype = [('h', rec), ('s', '<f4', (ns,))]
         if mmap:
             start = fh.tell()
-            raw = np.memmap(path, dtype=dtype, mode='r', offset=start)
+            nrec, extra = divmod(os.path.getsize(path) - start, np.dtype(dtype).itemsize)
+            if extra:                        # incomplete last trace (cut file)
+                warnings.warn("%s: arquivo incompleto, %d bytes do ultimo traco "
+                              "ignorados (%d tracos inteiros)"
+                              % (os.path.basename(path), extra, nrec))
+            raw = np.memmap(path, dtype=dtype, mode='r', offset=start, shape=(nrec,))
             heads = {name: np.array(raw['h'][name]) for name in rec.names}
             return raw['s'], 1000.0 / dt_ms, heads
         raw = np.fromfile(fh, dtype=dtype)

@@ -27,7 +27,7 @@ from qgis.gui import (QgsMapCanvas, QgsMapToolZoom, QgsMapToolPan,
 from qgis.core import (QgsProject, QgsVectorLayer,
                        QgsMarkerSymbol, QgsSingleSymbolRenderer,
                        QgsCoordinateReferenceSystem, QgsField, QgsFeature,
-                       QgsGeometry, QgsPointXY, QgsSymbolLayerUtils,
+                       QgsGeometry, QgsPointXY, QgsSymbolLayerUtils, QgsRectangle,
                        QgsLineSymbol, QgsFillSymbol, QgsProviderRegistry,
                        QgsMapLayerType, QgsWkbTypes, QgsRasterLayer,
                        QgsRasterShader, QgsColorRampShader,
@@ -5556,38 +5556,58 @@ class MainWindow(QMainWindow):
         self._vsgWin.select(0)
 
     def nakamuraHV(self):
-        """ Computation > Nakamura H/V (OBN 4C), toolbar H/V: choose a .cseis
-        with the 4 components of one or more OBNs (SENSOR 11 hidrofone, 12 Z,
-        13 crossline, 14 inline; or chan 1-4), show the OBNs on the map and
-        open nakamura.NakamuraWindow (one OBN at a time; PNG/CSV to
-        <Work Directory>/NOISE/NAKAMURA). """
+        """ Computation > Nakamura H/V (OBN 4C), toolbar H/V: choose one or
+        more .cseis with the 4 components of one or more OBNs (SENSOR 11
+        hidrofone, 12 Z, 13 crossline, 14 inline; or chan 1-4), show the OBNs
+        on the map and open nakamura.NakamuraWindow (one OBN at a time or
+        Calcular todos; PNG/CSV to <Work Directory>/NOISE/NAKAMURA). """
         title = 'Nakamura H/V'
         cfg = self.noiseSettings
         last = cfg.get('hv_file') or ''
         start = last if os.path.isfile(last) else self._dataDir('obn')
         if not os.path.isdir(os.path.dirname(start) if os.path.isfile(start) else start):
             start = self.output_dir or self.input_dir or APP_DIR
-        path, _ = QFileDialog.getOpenFileName(
-            self, 'Dado 4C (hidrofone, Z, crossline, inline) -- .cseis', start,
-            'SeaSeis (*.cseis);;Todos (*)', options=QFileDialog.DontUseNativeDialog)
-        if not path:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, 'Dado 4C (hidrofone, Z, crossline, inline) -- um ou mais .cseis',
+            start, 'SeaSeis (*.cseis);;Todos (*)',
+            options=QFileDialog.DontUseNativeDialog)
+        if not paths:
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            recs = nakamura.read4C(path)
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(self, title, "Nao foi possivel ler o dado 4C:\n%s" % e)
-            return
+            recs, errs = nakamura.readMany(paths)
         finally:
             QApplication.restoreOverrideCursor()
-        cfg['hv_file'] = path
+        if errs:
+            QMessageBox.warning(self, title, "Nao foi possivel ler:\n" + "\n".join(
+                '%s: %s' % (os.path.basename(p), e) for p, e in errs))
+        if not recs:
+            return
+        warn = [r for r in recs if r.get('warn')]
+        if warn:
+            QMessageBox.warning(self, title, "Arquivo(s) incompleto(s); usados so "
+                                "os tracos inteiros:\n" + "\n".join(
+                                    sorted(set(r['warn'] for r in warn))))
+        cfg['hv_file'] = paths[0]
         base = self._noiseDir()
         if base is None:
             return
-        self._hvLayer(recs, path)
-        pt = QgsPointXY(recs[0]['x'], recs[0]['y'])
-        if not self.map_canvas.extent().contains(pt):   # bring the OBN into view
-            self.map_canvas.setCenter(pt)
+        label = os.path.basename(paths[0]) + (
+            ' (+%d)' % (len(paths) - 1) if len(paths) > 1 else '')
+        self._hvLayer(recs, paths[0], label=label)
+        ext = self.map_canvas.extent()
+        pts = [QgsPointXY(r['x'], r['y']) for r in recs]
+        if not all(ext.contains(pt) for pt in pts):     # bring the OBNs into view
+            if len(pts) == 1:
+                self.map_canvas.setCenter(pts[0])
+            else:
+                box = QgsRectangle(min(p.x() for p in pts), min(p.y() for p in pts),
+                                   max(p.x() for p in pts), max(p.y() for p in pts))
+                box.scale(1.3)
+                if box.width() < ext.width() and box.height() < ext.height():
+                    self.map_canvas.setCenter(box.center())
+                else:
+                    self.map_canvas.setExtent(box)
             self.refreshCanvas()
         if self._hvWin is not None:
             try:
@@ -5604,8 +5624,8 @@ class MainWindow(QMainWindow):
     def _hvClosed(self, *_):
         self._hvWin = None
 
-    def _hvLayer(self, recs, path, results=None):
-        """Map layer of the 4C OBNs of the file (f0, A0 once computed)."""
+    def _hvLayer(self, recs, path, results=None, label=None):
+        """Map layer of the 4C OBNs of the file(s) (f0, A0 once computed)."""
         results = results or {}
         lay = self._memLayer('Point', [('id', QVariant.String),
                                        ('linha', QVariant.Int),
@@ -5623,9 +5643,10 @@ class MainWindow(QMainWindow):
         lay.dataProvider().addFeatures(feats)
         lay.updateExtents()
         self._hvRecs, self._hvPath = recs, path
+        self._hvLabel = label or getattr(self, '_hvLabel', None) or os.path.basename(path)
         self._hvResults = dict(results)
         self._addGeneratedLayer(
-            'hv_obn', 'OBN 4C (Nakamura) -- %s' % os.path.basename(path), lay,
+            'hv_obn', 'OBN 4C (Nakamura) -- %s' % self._hvLabel, lay,
             path, 'point', style=dict(color=QColor('#6a1b9a'), size=4.0,
                                       shape='diamond'))
         self.refreshCanvas()
