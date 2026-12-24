@@ -116,6 +116,21 @@ class VSGIndex:
         return np.asarray(tr[rows], dtype=float), fs, t0, heads
 
 
+def writeVSG(index, i, plot_dir):
+    """ Writes the VSG of virtual source i of `index` (all its headers) as
+    <plot_dir>/<set>_VSG_L<line>_R<obn>.cseis, for SeaView; returns the path. """
+    s = index.sources[i]
+    tr, fs, t0, h = index.gather(i)
+    names = set(h)
+    defs = [d for d in noise.CSEIS_HEADERS + VSG_EXTRA_HEADERS if d[0] in names]
+    keep = [k for k, _, _ in defs if k not in ('trcno', 'nsamp', 'sampint_us')]
+    heads = [{k: h[k][j] for k in keep} for j in range(len(tr))]
+    out = os.path.join(plot_dir, '%s_VSG_L%04d_R%04d.cseis' % (
+        os.path.basename(index.dir), s['line'], s['obn']))
+    noise.writeCseis(out, tr.astype(np.float32), fs, heads, defs)
+    return out
+
+
 class VSGWindow(QDialog):
     """ One VSG and its dispersion image. on_select(index) is called when
     the virtual source changes (map layers); seaview(path) opens a file. """
@@ -503,18 +518,8 @@ class VSGWindow(QDialog):
     def _toSeaView(self):
         if self.cur is None or not self.plot_dir:
             return
-        s = self.index.sources[self.cur]
-        tr, fs, t0, h = self.index.gather(self.cur)
-        names = set(h)
-        defs = [d for d in noise.CSEIS_HEADERS + VSG_EXTRA_HEADERS
-                if d[0] in names]
-        keep = [k for k, _, _ in defs if k not in ('trcno', 'nsamp',
-                                                   'sampint_us')]
-        heads = [{k: h[k][i] for k in keep} for i in range(len(tr))]
-        out = os.path.join(self.plot_dir, '%s_VSG_L%04d_R%04d.cseis' % (
-            os.path.basename(self.index.dir), s['line'], s['obn']))
         try:
-            noise.writeCseis(out, tr.astype(np.float32), fs, heads, defs)
+            out = writeVSG(self.index, self.cur, self.plot_dir)
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, "VSG", str(e))
             return

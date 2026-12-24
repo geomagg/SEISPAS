@@ -5,6 +5,7 @@ import math
 import shutil
 import tempfile
 import datetime
+import time
 import warnings
 
 import numpy as np
@@ -17,11 +18,12 @@ from PyQt5.QtWidgets import (QMainWindow, QAction, QActionGroup, QMenu,
                              QListWidgetItem, QAbstractItemView, QFormLayout,
                              QDoubleSpinBox, QSlider, QDialogButtonBox,
                              QComboBox, QCheckBox, QInputDialog, QLineEdit,
-                             QProgressDialog, QApplication, QSpinBox)
+                             QProgressDialog, QApplication, QSpinBox,
+                             QWidget, QSizePolicy)
 from PyQt5.QtGui import (QIcon, QColor, QPixmap, QPainter, QPen, QFontMetrics,
-                         QLinearGradient, QFont)
+                         QLinearGradient, QFont, QPainterPath, QBrush)
 from PyQt5.QtCore import (Qt, QUrl, QUrlQuery, QVariant, QSize, QPoint,
-                          QRectF, QEvent, QTimer, QProcess)
+                          QRectF, QPointF, QEvent, QTimer, QProcess)
 from qgis.gui import (QgsMapCanvas, QgsMapToolZoom, QgsMapToolPan,
                       QgsMapToolEmitPoint,
                       QgsProjectionSelectionDialog)
@@ -46,6 +48,7 @@ import seafloor
 import noise
 import vsg_plot
 import nakamura
+import tomo
 import tomo_gui
 import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
 
@@ -83,8 +86,8 @@ PROJECT_FILENAME = "prm_project.json"
 # and assumed for the X/Y columns of .txt files.
 DEFAULT_CRS = "EPSG:31983"
 
-# Institution logo drawn in the bottom-left corner of the map canvas (same
-# idea as the PRIO logo in nodesqc); compiled into icons.py from coppe.png.
+# Logo in the bottom-left corner of the map canvas: drawn by seispasLogo
+# (the former COPPE logo, coppe.png, stays in icons.py but is not used).
 LOGO_RESOURCE = ":/icons/coppe.png"
 TOOLBAR_ICON_SIZE = 48   # px (Qt default here was 25)
 LOGO_HEIGHT = 132   # 3x the original 44 px
@@ -461,6 +464,11 @@ aliasing e tempo de calculo);</li>
 correlacao entre receptores e feita no <b>VSG</b>.</li>
 <li><b>SV</b> (icone na barra) -- abre o SeaView vazio (por exemplo para o
 menu Tomografia); usa o caminho de Preferences &gt; Caminho do seaview.sh.</li>
+<li><b>S</b> (icone na barra, Ctrl+Shift+S; tambem em SW Tomografia &gt; Abrir
+supergather) -- lista os subarranjos ja correlacionados (TOMO/&lt;subarranjo&gt;,
+o mais recente primeiro, com nodes, pares, janela e banda) e abre o
+supergather escolhido no SeaView; "Outro arquivo..." para escolher um
+.cseis qualquer.</li>
 </ol>
 <p>Ruido ambiente do swell (microssismo, sem fonte pontual):
 <b>Modelagem de Ruido &gt; Gerar microssismo</b> (ver abaixo).</p>
@@ -595,7 +603,12 @@ primeiro sample (ms, negativo).</p>
 <p><b>Botao VSG com estrela</b> (Ctrl+Shift+G) ou <b>Modelagem de Ruido &gt;
 Plotar VSG</b>. Escolha a pasta de VSGs ja calculados (NOISE/VSG/&lt;arquivo
 de ruido&gt;; se houver uma so, vai direto): as fontes virtuais aparecem no
-mapa (estrelas verdes) e o cursor vira uma cruz. <b>Clique no receptor de
+mapa (estrelas verdes) e o cursor vira uma cruz. Dois modos, na setinha
+ao lado do icone (ou botao direito nele; tambem na escolha da pasta):
+<b>Janela do SEISPAS</b> (padrao, descrita abaixo) ou <b>SeaView direto</b> --
+cada clique na referencia grava aquele VSG em NOISE/PLOT
+(<code>&lt;conjunto&gt;_VSG_L&lt;linha&gt;_R&lt;receptor&gt;.cseis</code>, com todos
+os cabecalhos) e abre no SeaView, sem a janela. <b>Clique no receptor de
 referencia A</b>: abre a janela com o seu VSG, &Ccirc;<sub>AB</sub>(&tau;)
 para os receptores B (eixo x = offset, &tau; para baixo). <b>VSG</b>: padrao
 so o lado <b>causal</b> (&tau; &gt;= 0); opcoes nao causal (invertido no
@@ -1039,12 +1052,85 @@ clique termina) e <b>area de poligono</b> (clique os vertices; area e
 perimetro ao vivo; direito ou duplo clique fecha). Esc apaga, Backspace
 desfaz o ultimo ponto, o cursor gruda em pontos proximos (segure Ctrl para
 desligar),
-<b>Snapshot</b> (Ctrl+7: salva o mapa como esta na tela, com Layer Order e
+no canto direito da barra, <b>Snapshot</b> (Ctrl+7: salva o mapa como esta na tela, com Layer Order e
 legenda, em PNG na pasta <code>SNAPSHOTS</code> da Work Directory) e
 <b>Snapshots</b> (Ctrl+8: ver, reordenar, comparar 2 ou mais -- alternar ou
 grade --, renomear e apagar os snapshots; tambem em Load layers).</p>
 """
 
+
+
+def seispasLogo(h):
+    """ SEISPAS logo, h px high: rounded light panel; left, a glyph of
+    seismic traces over the seafloor crossed by an orange Scholte wave;
+    right, SEIS (dark) PAS (teal) and 'sismica passiva'. """
+    g = h * 0.86                       # glyph size
+    pad = h * 0.07
+    big = QFont('Sans'); big.setBold(True); big.setPixelSize(int(h * 0.42))
+    small = QFont('Sans'); small.setPixelSize(int(h * 0.15))
+    small.setLetterSpacing(QFont.PercentageSpacing, 112)
+    fm = QFontMetrics(big)
+    tw = max(fm.horizontalAdvance('SEISPAS'),
+             QFontMetrics(small).horizontalAdvance('SÍSMICA PASSIVA'))
+    w = int(pad * 3 + g + tw + pad * 1.2)
+    pm = QPixmap(w, int(h))
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.TextAntialiasing)
+    # panel
+    p.setPen(QPen(QColor('#dcd9cf'), max(1.0, h / 90)))
+    p.setBrush(QColor(246, 245, 240, 235))
+    p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), h * 0.14, h * 0.14)
+    # glyph: rounded square, sea gradient
+    x0, y0 = pad, (h - g) / 2
+    sq = QRectF(x0, y0, g, g)
+    grad = QLinearGradient(sq.topLeft(), sq.bottomLeft())
+    grad.setColorAt(0, QColor('#0f5f7a')); grad.setColorAt(1, QColor('#0a3b4d'))
+    p.setPen(Qt.NoPen); p.setBrush(QBrush(grad))
+    p.drawRoundedRect(sq, g * 0.2, g * 0.2)
+    p.save(); clip = QPainterPath(); clip.addRoundedRect(sq, g * 0.2, g * 0.2)
+    p.setClipPath(clip)
+    # seafloor
+    sea = y0 + g * 0.78
+    floor = QPainterPath(QPointF(x0, sea))
+    for i in range(41):
+        xx = x0 + g * i / 40
+        floor.lineTo(xx, sea + g * 0.03 * math.sin(i / 40 * 2 * math.pi * 1.3))
+    floor.lineTo(x0 + g, y0 + g); floor.lineTo(x0, y0 + g); floor.closeSubpath()
+    p.setBrush(QColor('#c9b98f')); p.drawPath(floor)
+    # traces (wiggles) with the wave moving out: arrival time grows with x
+    ntr = 5
+    for k in range(ntr):
+        cx = x0 + g * (0.18 + 0.64 * k / (ntr - 1))
+        t0 = y0 + g * (0.22 + 0.36 * k / (ntr - 1))
+        path = QPainterPath(QPointF(cx, y0 + g * 0.08))
+        fill = QPainterPath(QPointF(cx, y0 + g * 0.08))
+        for i in range(121):
+            yy = y0 + g * (0.08 + 0.66 * i / 120)
+            a = g * 0.11 * math.exp(-((yy - t0) / (g * 0.07)) ** 2) * \
+                math.sin((yy - t0) / (g * 0.045) * math.pi / 2 + 0.6)
+            path.lineTo(cx + a, yy)
+            fill.lineTo(cx + max(a, 0), yy)
+        fill.lineTo(cx, y0 + g * 0.74)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(255, 255, 255, 230)); p.drawPath(fill)
+        p.setPen(QPen(QColor(255, 255, 255), max(1.0, g / 45))); p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+    # Scholte moveout line, orange
+    p.setPen(QPen(QColor(242, 140, 40, 210), max(1.5, g / 30), Qt.SolidLine, Qt.RoundCap))
+    p.drawLine(QPointF(x0 + g * 0.10, y0 + g * 0.17), QPointF(x0 + g * 0.92, y0 + g * 0.66))
+    p.restore()
+    # text
+    tx = x0 + g + pad * 1.4
+    p.setFont(big)
+    base = h * 0.58
+    p.setPen(QColor('#18232d')); p.drawText(QPointF(tx, base), 'SEIS')
+    p.setPen(QColor('#0f5f7a'))
+    p.drawText(QPointF(tx + fm.horizontalAdvance('SEIS'), base), 'PAS')
+    p.setFont(small); p.setPen(QColor('#5b6670'))
+    p.drawText(QPointF(tx + h * 0.01, h * 0.80), 'SÍSMICA PASSIVA')
+    p.end()
+    return pm
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -1148,15 +1234,14 @@ class MainWindow(QMainWindow):
             on_close=lambda: self.setLayerOrderVisible(False))
         self.layerOrderPanel.hide()
 
-        # COPPE logo (bottom-left): mouse-transparent, never blocks the map;
+        # SEISPAS logo (bottom-left): mouse-transparent, never blocks the map;
         # kept in the corner on resize (eventFilter) and included in
         # snapshots since it is a child of the canvas.
         self.logoLabel = None
-        logo = QPixmap(LOGO_RESOURCE)
+        logo = seispasLogo(LOGO_HEIGHT)
         if not logo.isNull():
             self.logoLabel = QLabel(self.map_canvas)
-            self.logoLabel.setPixmap(logo.scaledToHeight(
-                LOGO_HEIGHT, Qt.SmoothTransformation))
+            self.logoLabel.setPixmap(logo)
             self.logoLabel.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             self.logoLabel.adjustSize()
             self.logoLabel.raise_()   # above the map; panels raise above it
@@ -1303,6 +1388,10 @@ class MainWindow(QMainWindow):
             lambda _=False: self.tomoXcorr(),
             tip='Interferometria de todos os pares de um subarranjo e supergather '
                 '(classes de offset) em TOMO/<subarranjo>, para o SeaView')
+        self._addMenuAction(tomoMenu, 'Abrir supergather no SeaView...',
+            lambda _=False: self.tomoOpenSupergather(), shortcut='Ctrl+Shift+S',
+            tip='Lista os subarranjos ja correlacionados (TOMO/<subarranjo>/'
+                'supergather.cseis) e abre o escolhido no SeaView')
 
         # Modelagem de Ruido
         noiseMenu = menubar.addMenu('Modelagem de Ruido')
@@ -1522,13 +1611,36 @@ class MainWindow(QMainWindow):
             'referencia (fonte virtual); opcional a imagem de dispersao D(f, c)')
         self.actionPlotVSG.triggered.connect(lambda: self.plotVSG())
         self.toolbar.addAction(self.actionPlotVSG)
-        self.actionHV = QAction(self._letterIcon('H/V', '#6a1b9a'),
+        # how a clicked VSG is shown: SEISPAS window (VSG + D(f, c)) or
+        # straight to SeaView -- little arrow next to the icon / right click
+        self.vsgModeMenu = QMenu(self)
+        vgroup = QActionGroup(self.vsgModeMenu)
+        self.vsgModeActs = {}
+        for mode, label in (('window', 'Janela do SEISPAS (VSG + dispersao D(f, c))'),
+                            ('seaview', 'SeaView direto (cada clique abre o VSG no SeaView)')):
+            a = self.vsgModeMenu.addAction(label)
+            a.setCheckable(True)
+            vgroup.addAction(a)
+            a.triggered.connect(lambda _=False, m=mode: self.setVSGPlotMode(m))
+            self.vsgModeActs[mode] = a
+        btn = self.toolbar.widgetForAction(self.actionPlotVSG)
+        btn.setMenu(self.vsgModeMenu)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        self.vsgModeMenu.aboutToShow.connect(self._vsgModeRefresh)
+        self.actionHV = QAction(self._fractionIcon('H', 'V', '#6a1b9a'),
                                 'Nakamura H/V (OBN 4C)', self)
         self.actionHV.setStatusTip(
             'Nakamura: carregar um .cseis 4C (hidrofone, Z, crossline, inline) '
             'e calcular H/V, P/Z e espectros, um OBN por vez')
         self.actionHV.triggered.connect(lambda: self.nakamuraHV())
         self.toolbar.addAction(self.actionHV)
+        self.actionSuper = QAction(self._letterIcon('S', '#0f5f7a'),
+                                   'Supergather (SW Tomografia)', self)
+        self.actionSuper.setStatusTip(
+            'Supergather: abrir no SeaView o supergather de um subarranjo ja '
+            'correlacionado (SW Tomografia, TOMO/<subarranjo>)')
+        self.actionSuper.triggered.connect(lambda: self.tomoOpenSupergather())
+        self.toolbar.addAction(self.actionSuper)
         self.actionSeaView = QAction(self._letterIcon('SV', '#b45000'),
                                      'Abrir o SeaView', self)
         self.actionSeaView.setStatusTip(
@@ -1538,8 +1650,12 @@ class MainWindow(QMainWindow):
         self.toolbar.addAction(self.actionSeaView)
 
         # Snapshot shortcuts (same as nodesqc): save the map as shown to
-        # <Work Directory>/SNAPSHOTS, and browse/compare/rename/delete them
-        self.toolbar.addSeparator()
+        # <Work Directory>/SNAPSHOTS, and browse/compare/rename/delete them;
+        # at the far right of the bar (expanding spacer before them)
+        spacer = QWidget(self.toolbar)
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        spacer.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.toolbar.addWidget(spacer)
         self.actionSnapshot = self._addToolAction(
             "camera.png", 'Snapshot', "Ctrl+7",
             'Save a PNG snapshot of the map (with LAYER ORDER/legend) to '
@@ -1598,6 +1714,29 @@ class MainWindow(QMainWindow):
         p.setFont(font)
         p.setPen(QColor(color))
         p.drawText(pm.rect(), Qt.AlignCenter, letter)
+        p.end()
+        return QIcon(pm)
+
+    @staticmethod
+    def _fractionIcon(top, bottom, color):
+        """Toolbar icon: `top` over `bottom` with a fraction bar (H/V),
+        each letter about half the icon high."""
+        n = TOOLBAR_ICON_SIZE
+        pm = QPixmap(n, n)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        font = QFont()
+        font.setBold(True)
+        font.setPixelSize(int(n * 0.58))
+        p.setFont(font)
+        p.setPen(QColor(color))
+        h = int(n * 0.5)
+        p.drawText(0, 0, n, h, Qt.AlignCenter, top)
+        p.drawText(0, n - h, n, h, Qt.AlignCenter, bottom)
+        p.setPen(QPen(QColor(color), max(2, n // 16), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(int(n * 0.18), n // 2, int(n * 0.82), n // 2)
         p.end()
         return QIcon(pm)
 
@@ -3231,30 +3370,39 @@ class MainWindow(QMainWindow):
         start = last if os.path.isfile(last) else (
             ddir if os.path.isdir(ddir) else (self.output_dir or self.input_dir))
         paths, _ = QFileDialog.getOpenFileNames(
-            self, 'Dado gravado %s (pasta %s/%s) -- varios .h5: Ctrl ou Shift + clique'
+            self, 'Dado gravado %s (pasta %s/%s) -- varios arquivos: Ctrl ou Shift + clique'
             % (kd['name'], DATA_DIR, kd['sub']),
             start, kd['filter'], options=QFileDialog.DontUseNativeDialog)
         if not paths:
             return
         h5s = [p for p in paths if p.lower().endswith(('.h5', '.hdf5'))]
-        if len(paths) > 1 and len(h5s) < len(paths):
-            QMessageBox.warning(self, title, "Para juntar varios arquivos escolha "
-                                "so .h5; .cseis, um por vez.")
+        cses = [p for p in paths if p.lower().endswith('.cseis')]
+        if len(paths) > 1 and len(h5s) < len(paths) and len(cses) < len(paths):
+            QMessageBox.warning(self, title, "Varios arquivos: escolha so .h5 (juntados "
+                                "num arquivo) ou so .cseis (cada um carregado), sem misturar.")
             return
-        path = picked = paths[0]
-        h5meta = None
+        picked = paths[0]
+        items = []
         if h5s:
             path, h5meta = self._h5Data(h5s, title)
             if path is None:
                 return
-        elif path.lower().endswith('.cseis'):
-            path, h5meta = self._recordsData(path, title)
-            if path is None:
-                return
-        if isinstance(path, (list, tuple)):          # one .cseis per cable
-            items = [(p, m) for p, m in zip(path, h5meta)]
-        else:
             items = [(path, h5meta)]
+        elif cses:
+            # each .cseis: in records (BRUTO) -> its per-cable files (joined
+            # once); any other .cseis as it is. One that fails is skipped.
+            for c in cses:
+                path, h5meta = self._recordsData(c, title)
+                if path is None:
+                    continue
+                if isinstance(path, (list, tuple)):  # one .cseis per cable
+                    items += list(zip(path, h5meta))
+                else:
+                    items.append((path, h5meta))
+            if not items:
+                return
+        else:
+            items = [(picked, None)]
         single = len(items) == 1
         msgs, ok = [], True
         for path, h5meta in items:
@@ -5368,6 +5516,60 @@ class MainWindow(QMainWindow):
         self._tomoWin.destroyed.connect(lambda *_: setattr(self, '_tomoWin', None))
         self._tomoWin.show()
 
+    def tomoOpenSupergather(self):
+        """ Toolbar S / SW Tomografia > Abrir supergather: the subarrays
+        already correlated (TOMO/<sub>/supergather.cseis, newest first, with
+        nodes/pares/janela of parametros.txt) -> SeaView. """
+        title = 'Supergather'
+        cfg = self.noiseSettings.get('tomo', {})
+        roots = []
+        if cfg.get('folder'):
+            roots.append(tomo.tomoDir(cfg['folder']))
+        if cfg.get('file'):
+            roots.append(os.path.dirname(os.path.abspath(cfg['file'])))
+        found = {}
+        for r in roots:
+            for c in (os.path.join(r, d) for d in (os.listdir(r) if os.path.isdir(r) else [])):
+                f = os.path.join(c, 'supergather.cseis')
+                if os.path.isfile(f):
+                    found[os.path.abspath(f)] = os.path.getmtime(f)
+        files = sorted(found, key=found.get, reverse=True)
+        other = 'Outro arquivo...'
+        labels = []
+        for f in files:
+            par = {}
+            try:
+                with open(os.path.join(os.path.dirname(f), 'parametros.txt'),
+                          encoding='utf-8') as fh:
+                    for ln in fh:
+                        k, _, v = ln.rstrip('\n').partition('\t')
+                        par.setdefault(k, v)
+            except OSError:
+                pass
+            labels.append("%s  --  %s  --  %s nodes, %s pares, janela %s s, %s-%s Hz" % (
+                os.path.basename(os.path.dirname(f)),
+                time.strftime('%d/%m %H:%M', time.localtime(found[f])),
+                par.get('nodes', '?'), par.get('pares', '?'), par.get('janela_s', '?'),
+                par.get('fmin_hz', '?'), par.get('fmax_hz', '?')))
+        path = None
+        if labels:
+            item, ok = QInputDialog.getItem(
+                self, title, "Subarranjos correlacionados (%s):"
+                % os.path.dirname(os.path.dirname(files[0])), labels + [other], 0, False)
+            if not ok:
+                return
+            if item != other:
+                path = files[labels.index(item)]
+        if path is None:
+            start = (os.path.dirname(os.path.dirname(files[0])) if files else
+                     roots[0] if roots else self._dataDir('prm'))
+            path, _ = QFileDialog.getOpenFileName(
+                self, title, start, 'SeaSeis (*.cseis);;Todos os arquivos (*)',
+                options=QFileDialog.DontUseNativeDialog)
+            if not path:
+                return
+        self._openSeaView(path)
+
     def tomoXcorr(self):
         """ SW Tomografia > Correlacao dos pares e supergather. """
         cfg = self.noiseSettings.get('tomo', {})
@@ -5754,6 +5956,11 @@ class MainWindow(QMainWindow):
                 if vs['dir'] == cfg.get('vsg_plot_dir'):
                     combo.setCurrentIndex(k)
             form.addRow("VSGs (NOISE/VSG):", combo)
+            mode_combo = QComboBox()
+            mode_combo.addItem("Janela do SEISPAS (VSG + D(f, c))", 'window')
+            mode_combo.addItem("SeaView direto", 'seaview')
+            mode_combo.setCurrentIndex(1 if self.vsgPlotMode() == 'seaview' else 0)
+            form.addRow("Ao clicar a referencia:", mode_combo)
             form.addRow(QLabel("<i>Depois clique no mapa o receptor de referencia "
                                "(fonte virtual, estrelas verdes).</i>"))
             bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -5763,6 +5970,7 @@ class MainWindow(QMainWindow):
             if dlg.exec_() != QDialog.Accepted:
                 return
             chosen = sets[combo.currentData()]
+            self.setVSGPlotMode(mode_combo.currentData())
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             index = vsg_plot.VSGIndex(chosen)
@@ -5781,12 +5989,13 @@ class MainWindow(QMainWindow):
             self._showMicroseismLines(m['receivers'], m['lines'],
                                       index.params.get('noise_file', ''))
         self._vsgSourcesLayer(index)
+        seaview = self.vsgPlotMode() == 'seaview'
         if self._vsgWin is not None:
             try:
                 self._vsgWin.setIndex(index)
             except RuntimeError:               # window already deleted
                 self._vsgWin = None
-        if self._vsgWin is None:
+        if self._vsgWin is None and not seaview:
             self._vsgWin = vsg_plot.VSGWindow(
                 self, index, on_select=self._vsgSelected,
                 plot_dir=self._plotDir(), seaview=self._openSeaView)
@@ -5794,6 +6003,11 @@ class MainWindow(QMainWindow):
         if self.map_canvas.mapTool() is not self.tool_vsgpick:
             self._prevMapTool = self.map_canvas.mapTool()
         self.map_canvas.setMapTool(self.tool_vsgpick)
+        if seaview:
+            self.statusbar.showMessage(
+                "Plotar VSG (SeaView direto): clique no mapa o receptor de referencia "
+                "(estrela verde); cada clique abre aquele VSG no SeaView", 20000)
+            return
         self.statusbar.showMessage(
             "Plotar VSG: clique no mapa o receptor de referencia (fonte virtual, "
             "estrela verde); cada clique plota outro VSG", 20000)
@@ -5966,9 +6180,52 @@ class MainWindow(QMainWindow):
             style=dict(color=QColor('#ffd400'), size=6.0, shape='star'))
         self.refreshCanvas()
 
+    def vsgPlotMode(self):
+        m = self.noiseSettings.get('vsg_plot_mode', 'window')
+        return m if m in ('window', 'seaview') else 'window'
+
+    def setVSGPlotMode(self, mode):
+        """Plotar VSG: 'window' (SEISPAS window, VSG + D(f, c)) or 'seaview'
+        (each clicked VSG written to NOISE/PLOT and opened in SeaView)."""
+        self.noiseSettings['vsg_plot_mode'] = mode
+        for m, a in self.vsgModeActs.items():
+            a.setChecked(m == mode)
+        self.actionPlotVSG.setText('Plotar VSG (%s)' % (
+            'SeaView' if mode == 'seaview' else 'janela + D(f, c)'))
+        if mode == 'seaview' and self._vsgWin is not None:
+            try:
+                self._vsgWin.close()
+            except RuntimeError:
+                self._vsgWin = None
+
+    def _vsgModeRefresh(self):
+        """Check marks of the Plotar VSG mode menu = mode of the project."""
+        mode = self.vsgPlotMode() if hasattr(self, 'noiseSettings') else 'window'
+        for m, a in self.vsgModeActs.items():
+            a.setChecked(m == mode)
+
+    def _vsgShow(self, i):
+        """The VSG of virtual source i: in the window, or straight to SeaView."""
+        if self.vsgPlotMode() == 'seaview':
+            self._vsgSelected(i)
+            try:
+                out = vsg_plot.writeVSG(self._vsgIndex, i, self._plotDir())
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, 'Plotar VSG', str(e))
+                return
+            s = self._vsgIndex.sources[i]
+            self.statusbar.showMessage("VSG L%d R%d -> SeaView (%s)" % (
+                s['line'], s['obn'], os.path.basename(out)), 10000)
+            self._openSeaView(out)
+            return
+        win = self._vsgWin
+        win.show()
+        win.raise_()
+        win.select(i)
+
     def _vsgPicked(self, point, button=None):
         index, win = self._vsgIndex, self._vsgWin
-        if index is None or win is None:
+        if index is None or (win is None and self.vsgPlotMode() != 'seaview'):
             self.map_canvas.setMapTool(self._prevMapTool or self.tool_pan_tool)
             return
         on = self._vsgOnMsLine(index, point)
@@ -5978,9 +6235,7 @@ class MainWindow(QMainWindow):
                     "A linha %d nao tem VSG neste conjunto (%s)"
                     % (on[1], os.path.basename(index.dir)), 8000)
                 return
-            win.show()
-            win.raise_()
-            win.select(on[0])
+            self._vsgShow(on[0])
             return
         i, d = index.nearest(point.x(), point.y())
         tol = 8 * self.map_canvas.mapUnitsPerPixel()
@@ -5991,9 +6246,7 @@ class MainWindow(QMainWindow):
                 "a %.0f m)" % (index.sources[i]['line'], index.sources[i]['obn'],
                                d), 8000)
             return
-        win.show()
-        win.raise_()
-        win.select(i)
+        self._vsgShow(i)
 
     def _vsgOnMsLine(self, index, point):
         """ Click on (near) a feature of 'ms_lines': (i, line) with i = the
@@ -6529,6 +6782,8 @@ class MainWindow(QMainWindow):
             self.connectModeMenu.exec_(self.toolbar.mapToGlobal(pos))
         elif act is self.actionReceivers:
             self.receiversMenu.exec_(self.toolbar.mapToGlobal(pos))
+        elif act is self.actionPlotVSG:
+            self.vsgModeMenu.exec_(self.toolbar.mapToGlobal(pos))
 
     def createPopupMenu(self):
         """No QMainWindow right-click popup ("Map Tools" toolbar toggle) on
