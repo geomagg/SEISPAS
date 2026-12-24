@@ -1684,6 +1684,7 @@ SENSOR_NAMES = {11: 'hidrofone', 12: 'geofone_vertical', 13: 'geofone_cross',
                 14: 'geofone_inline', 95: 'calibracao'}
 SENSOR_SKIP = (95,)          # calibration coil: not converted
 RAW_DIR = 'BRUTO'            # raw exports here: the joined files go one folder up
+LINES_DIR = 'LINHAS'          # the joined per-cable files go here (DATA/LINHAS)
 
 
 def _recordKeys(h, n):
@@ -1733,7 +1734,7 @@ def cseisRecordPlan(path):
     """ The continuous files a .cseis in records becomes: list of dicts
     sensor (SENSOR code, 0 = no SENSOR header), line (first 4 digits of the
     receiver id: the cable), out (<name>_<sensor>_L<line>.cseis beside
-    it, or one folder up when it is in a BRUTO folder) -- one per sensor (calibration excluded) and cable, sensors in
+    it in a LINHAS folder; DATA/BRUTO/x.cseis -> DATA/LINHAS/) -- one per sensor (calibration excluded) and cable, sensors in
     code order (hydrophone first), cables in order. """
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -1746,6 +1747,7 @@ def cseisRecordPlan(path):
     folder, name = os.path.split(os.path.abspath(path))
     if os.path.basename(folder).upper() == RAW_DIR:     # DATA/BRUTO -> DATA
         folder = os.path.dirname(folder)
+    folder = os.path.join(folder, LINES_DIR)            # DATA -> DATA/LINHAS
     base = os.path.join(folder, os.path.splitext(name)[0])
     plan = []
     for c in codes:
@@ -1822,6 +1824,7 @@ def cseisRecordsToCseis(path, plan, progress=None):
                              "constante)" % len(rkeys))
         res = dict(fs=fs, t0=t0, ids=ids, x=np.array(x), y=np.array(y),
                    z=np.array(z))
+        os.makedirs(os.path.dirname(out), exist_ok=True)
         tmp = out + '.tmp'
         m = len(ids)
         total_s, square = np.zeros(m), np.zeros(m)

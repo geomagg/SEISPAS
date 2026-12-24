@@ -46,6 +46,7 @@ import seafloor
 import noise
 import vsg_plot
 import nakamura
+import tomo_gui
 import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
 
 # ---------------------------------------------------------------------------
@@ -230,7 +231,7 @@ DATA_KINDS = {'obn': dict(sub='OBN', name='OBN',
                           filter="Dado PRM (*.cseis *.h5 *.hdf5);;"
                                  "SeaSeis em registros (*.cseis);;"
                                  "So HDF5 (*.h5 *.hdf5);;Todos os arquivos (*)")}
-DATA_SKIP = ('WORK', 'BRUTO')
+DATA_SKIP = ('WORK', 'BRUTO', 'TOMO')
 DATA_RMS_FACTOR = 10   # Load Data PRM: warn about receivers this much louder/weaker
 DATA_NEAR_M = 50.0     # a trace and a layer receiver closer than this = same
 # Beamforming do ruido: rasters in NOISE/BeamForming
@@ -296,6 +297,55 @@ degrade), opacidade e tamanho da celula (mudar a celula recalcula a
 batimetria). Nas curvas abre o dialogo de curvas acima. As escolhas ficam
 guardadas por camada de origem. O Info sobre o raster mostra o valor
 interpolado.</p>
+<h3>Organizacao das pastas do dado (ex.: DATA/PRM)</h3>
+<pre>
+DATA/PRM/
+  BRUTO/    export original (.cseis em registros de 10 s, com o canal 95)
+  LINHAS/   um .cseis continuo por cabo, so receptores vivos, + .json
+            (feito pelo Load Data ao abrir o arquivo de BRUTO)
+  TOMO/     subarranjos e correlacoes da SW Tomografia
+</pre>
+<ol>
+<li>Salve o export em <code>BRUTO/</code>.</li>
+<li><b>Load Data &gt; PRM</b> no arquivo de <code>BRUTO/</code>: junta os registros,
+separa por cabo, tira o canal 95 e os mortos e grava em <code>LINHAS/</code>
+(abrir de novo reaproveita o que ja existe).</li>
+<li><b>SW Tomografia &gt; Subarranjos</b>: escolha a pasta <code>LINHAS/</code>; os
+nodes vao para o mapa e o subarranjo se escolhe no mapa ou pela coluna Usar.</li>
+<li><b>Correlacao dos pares</b>: resultados em <code>TOMO/&lt;subarranjo&gt;/</code>.</li>
+</ol>
+<h3>SW Tomografia (onda de Scholte por ruido ambiente)</h3>
+<p>Passos 1 e 2 da tomografia; os seguintes (pick automatico nos pares, QC,
+secao e mapas de Vs) continuam no SeaView, menu <b>SW Tomografia</b>, que le os
+mesmos arquivos.</p>
+<ul>
+<li><b>SW Tomografia &gt; Subarranjos...</b> -- pasta com um <code>.cseis</code>
+por linha e um traco continuo por node (ex.: os <code>_hidrofone_L&lt;cabo&gt;</code>
+do Load Data; arquivos em registros sao ignorados). Os nodes vao para a camada
+<i>SW Tomografia: nodes</i>; o subarranjo atual aparece na cor dele.
+<b>Selecionar no mapa</b>: arrastar troca, Ctrl+arrastar soma, Shift+arrastar
+tira, clique liga/desliga; a coluna <b>Usar</b> poe/tira a linha inteira.
+Resumo: nodes, linhas, abertura, espacamento tipico e pares. <b>Salvar</b> grava
+o arquivo de subarranjos (mesmo formato do SeaView: <code>pasta_dados</code>,
+<code>subarranjo nome cor</code>, uma linha por node). Use um arquivo por
+conjunto de dados (PRM separado do OBN).</li>
+<li><b>SW Tomografia &gt; Correlacao dos pares e supergather...</b> -- para o
+subarranjo escolhido: em cada janela (com sobreposicao) e em cada node, media
+fora, taper, passa-banda, normalizacao no tempo (one-bit ou media movel) e
+branqueamento; C<sub>AB</sub>(&tau;) = media das janelas de conj(A)B, &tau; &gt; 0
+= onda de A para B; janelas com o node zerado ficam fora do par. Os arquivos
+precisam ter o mesmo dt; o trecho usado e o tempo comum a todos (cabecalhos de
+tempo). QC por par: SNR na janela d/c<sub>max</sub> - folga ... d/c<sub>min</sub>
++ folga e assimetria (E+ - E-)/(E+ + E-). Supergather: soma dos dois lados,
+empilhada em classes de offset (fold minimo, buracos curtos interpolados).
+Saida em <code>TOMO/&lt;subarranjo&gt;/</code> (ao lado de <code>LINHAS/</code>;
+se a pasta das linhas tiver outro nome, a TOMO fica dentro dela):
+<code>pares.cseis</code>, <code>pares_soma.cseis</code>,
+<code>supergather.cseis</code>, <code>pares.txt</code>,
+<code>parametros.txt</code>; o supergather pode ser aberto no SeaView no fim.
+Banda: comece em fmin = 0,1 Hz (abaixo disso o modo comum lento do PRM domina
+com o branqueamento).</li>
+</ul>
 <h3>Load Data (dado gravado)</h3>
 <p>A pasta <code>DATA</code> da Work Directory tem uma subpasta por tipo de
 receptor (as pastas <code>WORK</code> dentro delas sao ignoradas). O botao
@@ -348,9 +398,9 @@ hidrofone sao carregados juntos, uma camada por cabo. Os
 registros sao interpolados no eixo de tempo comum, entao o comprimento do
 registro nao precisa ser multiplo do dt (10 s a 64 ms = 156,25 amostras).
 Guarde o export bruto numa subpasta <code>BRUTO</code> (ex.:
-<code>DATA/PRM/BRUTO/</code>): os arquivos juntados vao para a pasta de cima,
-e a Tomografia do SeaView, que le todos os <code>.cseis</code> da pasta, so ve
-as linhas. Tempo sem registro fica zero. Arquivo cortado: usa os tracos inteiros e
+<code>DATA/PRM/BRUTO/</code>): os arquivos juntados vao para
+<code>DATA/PRM/LINHAS/</code>, que e a pasta a escolher na SW Tomografia
+(do SeaView ou do SEISPAS), so com as linhas. Tempo sem registro fica zero. Arquivo cortado: usa os tracos inteiros e
 avisa. Receptores que nao registraram nada (sinal constante) ficam
 <b>fora do .cseis</b> -- o SeaView so recebe os vivos -- e vao para a camada
 <i>Mortos</i> (cruz cinza), ao lado da camada <i>Dado</i> dos vivos.</li>
@@ -1243,6 +1293,17 @@ class MainWindow(QMainWindow):
             tip='H/V e P/Z do ruido ambiente de um OBN 4C (.cseis com '
                 'hidrofone, Z, crossline e inline): f0 e A0 com criterios SESAME')
 
+        # SW Tomografia (Scholte wave, steps 1-2; the rest in SeaView)
+        tomoMenu = menubar.addMenu('SW Tomografia')
+        self._addMenuAction(tomoMenu, 'Subarranjos (selecao de nodes e linhas)...',
+            lambda _=False: self.tomoSubarrays(),
+            tip='Pasta de linhas .cseis (um traco por node): subarranjos escolhidos '
+                'no mapa, gravados no formato da SW Tomografia do SeaView')
+        self._addMenuAction(tomoMenu, 'Correlacao dos pares e supergather...',
+            lambda _=False: self.tomoXcorr(),
+            tip='Interferometria de todos os pares de um subarranjo e supergather '
+                '(classes de offset) em TOMO/<subarranjo>, para o SeaView')
+
         # Modelagem de Ruido
         noiseMenu = menubar.addMenu('Modelagem de Ruido')
         self._addMenuAction(noiseMenu, 'Gerar ruido (fonte na lamina d\'agua)...',
@@ -1355,6 +1416,8 @@ class MainWindow(QMainWindow):
         self.tool_datasel.area_selected.connect(self._dataSelArea)
         self._dataSel = {}              # data layer key -> set of node ids
         self._dataSelKey = None
+        self._dataSelLabel = {}         # data layer key -> (title, color) of its selection
+        self._tomoWin = None
         self._dataSelListeners = []     # open Plotar dado dialogs
         self._vsgIndex = None
         self._vsgWin = None
@@ -5278,11 +5341,37 @@ class MainWindow(QMainWindow):
                 feats.append(g)
         lay.dataProvider().addFeatures(feats)
         lay.updateExtents()
+        title, color = self._dataSelLabel.get(key, ('Nodes selecionados para plotar',
+                                                    '#00c853'))
         self._addGeneratedLayer(
-            'data_sel', 'Nodes selecionados para plotar -- %d' % len(feats),
+            'data_sel', '%s -- %d' % (title, len(feats)),
             lay, self.dynDefs.get(key, {}).get('file', ''), 'point',
-            style=dict(color=QColor('#00c853'), size=5.0, shape='circle'))
+            style=dict(color=QColor(color), size=5.0, shape='circle'))
+        if key in self._dataSelLabel:            # colour of the current subarray
+            self.styles['data_sel']['color'] = QColor(color)
+            self._applyStyle('data_sel')
         self.refreshCanvas()
+
+    # ------------------------------------------------------------------
+    # SW Tomografia (steps 1-2 here; pick, QC, section and maps in SeaView)
+    # ------------------------------------------------------------------
+    def tomoSubarrays(self):
+        """ SW Tomografia > Subarranjos: the subarray window (one at a time). """
+        if self._tomoWin is not None:
+            try:
+                self._tomoWin.show()
+                self._tomoWin.raise_()
+                return
+            except RuntimeError:                 # closed (deleted)
+                self._tomoWin = None
+        self._tomoWin = tomo_gui.SubarrayWindow(self)
+        self._tomoWin.destroyed.connect(lambda *_: setattr(self, '_tomoWin', None))
+        self._tomoWin.show()
+
+    def tomoXcorr(self):
+        """ SW Tomografia > Correlacao dos pares e supergather. """
+        cfg = self.noiseSettings.get('tomo', {})
+        tomo_gui.XcorrDialog(self, cfg.get('file')).exec_()
 
     def computeVSG(self):
         """ Toolbar VSG / Modelagem de Ruido > VSGs por interferometria:
