@@ -1673,6 +1673,218 @@ def h5sToCseis(paths, out, component=H5_COMPONENT, progress=None, channel=1):
     return res
 
 
+# ---------------------------------------------------------------------------
+# Recorded .cseis in records (as exported from the field system): every
+# receiver has many short records (e.g. 10 s), one trace per record and
+# sensor (SENSOR 11 hydrophone, 12-14 geophones, 95 calibration coil),
+# all mixed. Joined here into one continuous trace per receiver and sensor,
+# like the PRM HDF5 files.
+# ---------------------------------------------------------------------------
+SENSOR_NAMES = {11: 'hidrofone', 12: 'geofone_vertical', 13: 'geofone_cross',
+                14: 'geofone_inline', 95: 'calibracao'}
+SENSOR_SKIP = (95,)          # calibration coil: not converted
+RAW_DIR = 'BRUTO'            # raw exports here: the joined files go one folder up
+
+
+def _recordKeys(h, n):
+    """ (receiver key per trace (int64), id per trace (str), sensor per
+    trace or None): the receiver from obnd (8-digit PRM id), else obn_id,
+    else cable/obn, else rec_x/rec_y. """
+    def col(k):
+        return np.asarray(h[k]).astype(np.int64) if k in h else None
+    sensor = col('SENSOR') if 'SENSOR' in h else col('sensor')
+    for k in ('obnd', 'obn_id'):
+        v = col(k)
+        if v is not None and np.all(v > 0):
+            return v, np.array(['%08d' % x for x in v]), sensor
+    cb, ob = col('cable'), col('obn')
+    if cb is not None and ob is not None and np.all(cb > 0) and np.all(ob > 0):
+        v = cb * 10000 + ob
+        return v, np.array(['%04d%04d' % (a, b) for a, b in zip(cb, ob)]), sensor
+    x = np.round(np.asarray(h.get('rec_x', np.zeros(n)), float)).astype(np.int64)
+    y = np.round(np.asarray(h.get('rec_y', np.zeros(n)), float)).astype(np.int64)
+    v = x * 10 ** 8 + y
+    _, inv = np.unique(v, return_inverse=True)
+    return v, np.array(['%04d%04d' % (0, i + 1) for i in inv]), sensor
+
+
+def cseisIsRecords(h):
+    """ True when a .cseis (headers h) has several records per receiver
+    and sensor at different start times (to be joined with
+    cseisRecordsToCseis). """
+    n = len(next(iter(h.values()))) if h else 0
+    if n < 2:
+        return False
+    t0, _ = traceStartTimes(h)
+    if t0 is None:
+        return False
+    key, _, sensor = _recordKeys(h, n)
+    if sensor is not None:
+        key = key * 1000 + sensor
+    k = np.unique(key)
+    return len(k) < n and np.ptp(t0) > 0
+
+
+def sensorName(code):
+    return SENSOR_NAMES.get(code, 'sensor%d' % code) if code else 'continuo'
+
+
+def cseisRecordPlan(path):
+    """ The continuous files a .cseis in records becomes: list of dicts
+    sensor (SENSOR code, 0 = no SENSOR header), line (first 4 digits of the
+    receiver id: the cable), out (<name>_<sensor>_L<line>.cseis beside
+    it, or one folder up when it is in a BRUTO folder) -- one per sensor (calibration excluded) and cable, sensors in
+    code order (hydrophone first), cables in order. """
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        _, _, h = readCseis(path, mmap=True)
+    n = len(next(iter(h.values())))
+    _, sid, sensor = _recordKeys(h, n)
+    codes = ([0] if sensor is None else
+             [int(c) for c in np.unique(sensor) if int(c) not in SENSOR_SKIP])
+    line = np.array([s[:4] for s in sid])
+    folder, name = os.path.split(os.path.abspath(path))
+    if os.path.basename(folder).upper() == RAW_DIR:     # DATA/BRUTO -> DATA
+        folder = os.path.dirname(folder)
+    base = os.path.join(folder, os.path.splitext(name)[0])
+    plan = []
+    for c in codes:
+        sel = np.ones(n, bool) if not c else (sensor == c)
+        for ln in sorted(set(line[sel].tolist())):
+            plan.append(dict(sensor=c, line=ln, out='%s_%s_L%s.cseis'
+                             % (base, sensorName(c), ln)))
+    return plan
+
+
+def cseisRecordsToCseis(path, plan, progress=None):
+    """ .cseis in records -> one continuous .cseis (+ .json, as the HDF5
+    conversion) per entry of `plan` (cseisRecordPlan: the traces of one
+    SENSOR code and one cable). Every receiver is one trace on a
+    common time axis from the earliest record: each record goes to its
+    start time (time headers), interpolated onto the samples of the axis
+    (record length need not be a multiple of the sample interval); time
+    not covered by any record stays zero. Receivers that recorded nothing
+    (constant signal) are left out of the .cseis and listed in the .json
+    (dead_ids, dead_x, dead_y, dead_z). progress(i, n) per receiver. """
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter('always')
+        data, fs, h = readCseis(path, mmap=True)
+    warn = '; '.join(str(w.message) for w in wl)
+    n, ns = data.shape
+    t, src = traceStartTimes(h)
+    if t is None:
+        raise ValueError("sem tempo nos cabecalhos: %s" % src)
+    key, sid, sensor = _recordKeys(h, n)
+    dt = 1.0 / fs
+    rec_s = ns * dt
+    t0 = float(t.min())
+    nt = int(math.floor((t.max() + rec_s - t0) * fs + 1e-6))
+    keys = list(dict.fromkeys(key[np.argsort(sid, kind='stable')].tolist()))
+    line = np.array([s[:4] for s in sid])
+    total = n
+    step = 0
+    for item in plan:
+        out, code = item['out'], item['sensor']
+        sel = np.ones(n, bool) if not code else (sensor == code)
+        sel &= line == item['line']
+        rkeys = [k for k in keys if np.any(sel & (key == k))]
+        if not rkeys:
+            raise ValueError("nenhum traco com SENSOR %d no cabo %s"
+                             % (code, item['line']))
+        ids, x, y, z = [], [], [], []
+        first, nrec, gap = [], [], []
+        hx = np.asarray(h.get('rec_x', np.zeros(n)), float)
+        hy = np.asarray(h.get('rec_y', np.zeros(n)), float)
+        wd = None
+        for k in ('wdepth', 'rec_wdep'):
+            if k in h and np.any(h[k] != 0):
+                wd = np.abs(np.asarray(h[k], float))
+                break
+        rows_of = []
+        dead = dict(ids=[], x=[], y=[], z=[])
+        for k in rkeys:
+            r = np.flatnonzero(sel & (key == k))
+            r = r[np.argsort(t[r], kind='stable')]
+            zz = float(np.median(wd[r])) if wd is not None else np.nan
+            raw = np.asarray(data[r])
+            if raw.min() == raw.max():          # recorded nothing: left out
+                for f, v in zip(('ids', 'x', 'y', 'z'),
+                                (str(sid[r[0]]), hx[r[0]], hy[r[0]], zz)):
+                    dead[f].append(v)
+                continue
+            rows_of.append(r)
+            ids.append(str(sid[r[0]]))
+            x.append(hx[r[0]])
+            y.append(hy[r[0]])
+            z.append(zz)
+        if not ids:
+            raise ValueError("todos os %d receptores estao mortos (sinal "
+                             "constante)" % len(rkeys))
+        res = dict(fs=fs, t0=t0, ids=ids, x=np.array(x), y=np.array(y),
+                   z=np.array(z))
+        tmp = out + '.tmp'
+        m = len(ids)
+        total_s, square = np.zeros(m), np.zeros(m)
+        low, high = np.full(m, np.inf), np.full(m, -np.inf)
+        grid = t0 + np.arange(nt) * dt
+        try:
+            dst = createCseis(tmp, m, nt, fs, _h5Heads(res),
+                              CSEIS_HEADERS + TIME_HEADERS)
+            for i, r in enumerate(rows_of):
+                tr = np.asarray(data[r], dtype=np.float64)
+                tt = t[r][:, None] + np.arange(ns) * dt
+                # a sample past the start of the next record is dropped
+                nxt = np.append(t[r][1:], np.inf)[:, None]
+                keep = tt < nxt - 1e-9
+                tt, vv = tt[keep], tr[keep]
+                trace = np.interp(grid, tt, vv, left=0.0, right=0.0)
+                # grid samples farther than one sample from any recorded
+                # one fall in a hole: zero
+                j = np.clip(np.searchsorted(tt, grid), 1, len(tt) - 1)
+                near = np.minimum(np.abs(grid - tt[j - 1]), np.abs(tt[j] - grid))
+                hole = near > 1.01 * dt
+                trace[hole] = 0.0
+                dst[i] = trace.astype(np.float32)
+                first.append(float(t[r[0]]))
+                nrec.append(len(r))
+                gap.append(float(hole.sum()) * dt)
+                total_s[i] = trace.sum()
+                square[i] = (trace ** 2).sum()
+                low[i], high[i] = trace.min(), trace.max()
+                step += len(r)
+                if progress:
+                    progress(min(step, total), total)
+            dst.flush()
+            del dst
+            os.replace(tmp, out)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        offsets = (t - t0) * fs
+        frac = np.abs(offsets - np.round(offsets))
+        meta = dict(kind='data', time_headers=True, clock_diff_s=None,
+                    receivers='prm_receivers' if len(ids[0]) == 8 else 'obn_receivers',
+                    source_kind='cseis em registros',
+                    source_h5=os.path.abspath(path),
+                    source_h5s=[os.path.abspath(path)],
+                    component=('SENSOR %d (%s)' % (code, sensorName(code))
+                               if code else 'todos os tracos'),
+                    sensor=int(code), line=item['line'],
+                    t0=t0, rec_s=rec_s, first=first, nrec=nrec, gap_s=gap,
+                    dead=(low == high).tolist(),
+                    rms=np.sqrt(np.maximum(square / nt - (total_s / nt) ** 2,
+                                           0)).tolist(),
+                    mean=(total_s / nt).tolist(),
+                    subsample_shift=float(frac.max()), warn=warn,
+                    dead_ids=dead['ids'], dead_x=[float(v) for v in dead['x']],
+                    dead_y=[float(v) for v in dead['y']],
+                    dead_z=[None if not np.isfinite(v) else float(v)
+                            for v in dead['z']],
+                    h5_attrs={}, ids=ids)
+        with open(_sidecar(out), 'w') as fh:
+            json.dump(meta, fh, indent=1, default=str)
+
+
 def loadNoise(paths, mmap=False):
     """ Noise traces from a .npz (modelling, old format) or one or more
     .cseis (modelled or recorded). Returns dict traces (n, nt) float32,

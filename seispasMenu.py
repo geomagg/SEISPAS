@@ -5,6 +5,7 @@ import math
 import shutil
 import tempfile
 import datetime
+import warnings
 
 import numpy as np
 
@@ -226,9 +227,10 @@ DATA_KINDS = {'obn': dict(sub='OBN', name='OBN',
                                  "So HDF5 (*.h5 *.hdf5);;"
                                  "Todos os arquivos (*)"),
               'prm': dict(sub='PRM', name='PRM',
-                          filter="HDF5 PRM (*.h5 *.hdf5);;SeaSeis (*.cseis);;"
-                                 "Todos os arquivos (*)")}
-DATA_SKIP = ('WORK',)
+                          filter="Dado PRM (*.cseis *.h5 *.hdf5);;"
+                                 "SeaSeis em registros (*.cseis);;"
+                                 "So HDF5 (*.h5 *.hdf5);;Todos os arquivos (*)")}
+DATA_SKIP = ('WORK', 'BRUTO')
 DATA_RMS_FACTOR = 10   # Load Data PRM: warn about receivers this much louder/weaker
 DATA_NEAR_M = 50.0     # a trace and a layer receiver closer than this = same
 # Beamforming do ruido: rasters in NOISE/BeamForming
@@ -316,8 +318,11 @@ primeiro arquivo. O id vem
 do numero depois de <code>RID</code> em <code>sensor_id</code>. O inicio e o
 <code>/header/time</code> na hora de <code>/metadata</code>; se as horas forem
 diferentes, a mensagem avisa.</li>
-<li><b>Load Data &gt; Carregar dado PRM</b> (Ctrl+Shift+D) -- uma gravacao
-do PRM em HDF5 de <code>DATA/PRM</code> (ex.:
+<li><b>Load Data &gt; Carregar dado PRM</b> (Ctrl+Shift+D) -- formato
+padrao: <code>.cseis</code> exportado em registros (ver <i>.cseis em
+registros</i> abaixo, ex.: <code>DATA/PRM/PRM_118_16_00_L101-102.cseis</code>);
+o dialogo mostra <code>.cseis</code> e <code>.h5</code> juntos. Tambem aceita
+uma gravacao do PRM em HDF5 de <code>DATA/PRM</code> (ex.:
 <code>20260214083000_HIDROFONE_50ms.h5</code>): um grupo por receptor (id de
 8 digitos, GroupX/GroupY) com os registros curtos (ex.: 10 s) do componente
 <code>P_Hydrophone</code> e o inicio de cada registro (Year Day Hour Minute
@@ -328,6 +333,27 @@ se algum receptor comeca mais tarde, se faltam registros (ficam zeros) e
 quais receptores estao mortos (sinal constante). Camada <i>Dado PRM</i>
 (quadrados laranja). Precisa do modulo <code>h5py</code>
 (<code>sudo dnf install python3-h5py</code>).</li>
+<li><b>.cseis em registros</b> (OBN ou PRM) -- arquivo exportado do campo com
+varios registros curtos por receptor (ex.: <code>PRM_118_16_00_L101-102.cseis</code>,
+registros de 10 s, <code>SENSOR</code> 11 hidrofone e 95 bobina de
+calibracao, tudo misturado). E reconhecido sozinho e, na primeira vez, os
+registros de cada receptor (id de <code>obnd</code>, senao <code>obn_id</code>,
+<code>cable/obn</code> ou <code>rec_x/rec_y</code>) sao juntados, cada um no
+seu tempo (<code>ano dia hora min seg</code> ou <code>time_samp1</code>), num
+<code>&lt;nome&gt;_&lt;sensor&gt;_L&lt;cabo&gt;.cseis</code> ao lado (ex.:
+<code>_hidrofone_L1010</code>), <b>um arquivo por sensor e por cabo</b> (o cabo
+= 4 primeiros digitos do id; um traco por receptor, como as linhas da
+Tomografia do SeaView); a calibracao (95) fica de fora. Os arquivos do
+hidrofone sao carregados juntos, uma camada por cabo. Os
+registros sao interpolados no eixo de tempo comum, entao o comprimento do
+registro nao precisa ser multiplo do dt (10 s a 64 ms = 156,25 amostras).
+Guarde o export bruto numa subpasta <code>BRUTO</code> (ex.:
+<code>DATA/PRM/BRUTO/</code>): os arquivos juntados vao para a pasta de cima,
+e a Tomografia do SeaView, que le todos os <code>.cseis</code> da pasta, so ve
+as linhas. Tempo sem registro fica zero. Arquivo cortado: usa os tracos inteiros e
+avisa. Receptores que nao registraram nada (sinal constante) ficam
+<b>fora do .cseis</b> -- o SeaView so recebe os vivos -- e vao para a camada
+<i>Mortos</i> (cruz cinza), ao lado da camada <i>Dado</i> dos vivos.</li>
 </ul>
 <p>Ao ler:</p>
 <ul>
@@ -3013,6 +3039,61 @@ class MainWindow(QMainWindow):
             metas = [self._h5Meta(out, h5s) for out in outs]
         return outs[0], metas[0]
 
+    def _recordsData(self, path, title):
+        """ A .cseis in records (several short records per receiver, e.g.
+        PRM exported in 10 s records with SENSOR 11 hydrophone + 95 coil):
+        joined into <name>_<sensor>_L<cable>.cseis (+ .json) beside it, one
+        per sensor (calibration left out) and cable, once -- returns (the
+        files of the first sensor, their metas), lists. Any other .cseis:
+        (path, None). (None, None) after a message. """
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                _, _, h = noise.readCseis(path, mmap=True)
+            if not noise.cseisIsRecords(h):
+                return path, None
+            plan = noise.cseisRecordPlan(path)
+        except Exception as e:
+            QMessageBox.warning(self, title, "Nao foi possivel ler %s:\n%s"
+                                % (os.path.basename(path), e))
+            return None, None
+        if not plan:
+            QMessageBox.warning(self, title, "%s so tem tracos de calibracao."
+                                % os.path.basename(path))
+            return None, None
+        outs = [it['out'] for it in plan]
+        metas = [self._h5Meta(out, [path]) for out in outs]
+        metas = [m if m is not None and 'dead_ids' in m else None for m in metas]
+        if None in metas:
+            progress = QProgressDialog("Juntando os registros de cada receptor "
+                                       "(%s)..." % os.path.basename(path),
+                                       None, 0, 1, self)
+            progress.setWindowTitle(title)
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.show()
+            QApplication.processEvents()
+
+            def on_progress(i, n):
+                progress.setMaximum(n)
+                progress.setValue(i)
+                QApplication.processEvents()
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                noise.cseisRecordsToCseis(path, plan, on_progress)
+            except Exception as e:
+                QMessageBox.warning(self, title, "Nao foi possivel juntar os "
+                                    "registros de %s:\n%s"
+                                    % (os.path.basename(path), e))
+                return None, None
+            finally:
+                QApplication.restoreOverrideCursor()
+                progress.close()
+            metas = [self._h5Meta(out, [path]) for out in outs]
+        # the first sensor (hydrophone): one file per cable, loaded together
+        first = [i for i, it in enumerate(plan) if it['sensor'] == plan[0]['sensor']]
+        return [outs[i] for i in first], [metas[i] for i in first]
+
     @staticmethod
     def _h5Meta(out, h5s):
         """ The .json of a .cseis already made from exactly the files h5s and
@@ -3103,17 +3184,53 @@ class MainWindow(QMainWindow):
             path, h5meta = self._h5Data(h5s, title)
             if path is None:
                 return
+        elif path.lower().endswith('.cseis'):
+            path, h5meta = self._recordsData(path, title)
+            if path is None:
+                return
+        if isinstance(path, (list, tuple)):          # one .cseis per cable
+            items = [(p, m) for p, m in zip(path, h5meta)]
+        else:
+            items = [(path, h5meta)]
+        single = len(items) == 1
+        msgs, ok = [], True
+        for path, h5meta in items:
+            res = self._loadDataFile(kind, title, path, picked, h5meta, single)
+            if res is None:
+                return
+            msgs.append("<br><br>".join(res[0]))
+            ok = ok and res[1]
+        # Plotar ruido (and the other noise dialogs) start on this file(s)
+        files = '; '.join(p for p, _ in items)
+        cfg = self.noiseSettings
+        cfg.update({'data_file': files, 'last_file': files, 'file_kind': 'data',
+                    'data_file_' + kind: picked})
+        self._noiseCatCache = None
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Information if ok else QMessageBox.Warning)
+        box.setTextFormat(Qt.RichText)
+        box.setText("<hr>".join(msgs))
+        box.addButton(QMessageBox.Close)
+        box.exec_()
+
+    def _loadDataFile(self, kind, title, path, picked, h5meta, single):
+        """ Load Data of one .cseis (path; picked = the file chosen, h5meta =
+        .json of a conversion or None): checks, receivers layer (+ the
+        Mortos layer of a conversion) -> (report lines, aligned) or None
+        after a message. """
+        kd = DATA_KINDS[kind]
         try:
             tr, fs, h = noise.readCseis(path, mmap=True)
         except Exception as e:
             QMessageBox.warning(self, title, "Nao foi possivel ler %s:\n%s"
                                 % (os.path.basename(path), e))
-            return
+            return None
         n, ns = tr.shape
         if n == 0:
             QMessageBox.warning(self, title, "%s nao tem tracos."
                                 % os.path.basename(path))
-            return
+            return None
         ids, x, y, z = noise.traceIds(h, path, n)
         x, y, z = self._fillFromReceivers(ids, x, y, z)
         lines, obns = noise.lineObn(ids)
@@ -3130,7 +3247,7 @@ class MainWindow(QMainWindow):
 
         # the map layer: one point per trace with coordinates
         ok = np.flatnonzero(~(np.isnan(x) | np.isnan(y)))
-        name = os.path.basename(picked if len(paths) == 1 else path)
+        name = os.path.basename(picked if single else path)
         # one layer per file: the same file again replaces its layer
         lkey = 'data_%s_%s' % (kind, os.path.abspath(path))
         if len(ok):
@@ -3163,13 +3280,10 @@ class MainWindow(QMainWindow):
                 % (kd['name'], name, ltxt, len(ok)), lay, path, 'point',
                 style=dict(color=QColor('#0050c8' if kind == 'obn' else '#c85000'),
                            size=3.5, shape='square'), data=True)
+            self._deadLayer(kind, path, name, h5meta)
             self.refreshCanvas()
 
         # Plotar ruido (and the other noise dialogs) start on this file
-        cfg = self.noiseSettings
-        cfg.update({'data_file': path, 'last_file': path, 'file_kind': 'data',
-                    'data_file_' + kind: picked})
-        self._noiseCatCache = None
 
         # report
         dur = ns / fs
@@ -3215,13 +3329,44 @@ class MainWindow(QMainWindow):
             msg.append("Camada <b>%s</b> no mapa (Info: id, linha, receptor, traco, "
                        "inicio, atraso). Para plotar: botao direito nela, no "
                        "Layer Order." % self.dynDefs[lkey]['title'])
-        box = QMessageBox(self)
-        box.setWindowTitle(title)
-        box.setIcon(QMessageBox.Information if al['aligned'] else QMessageBox.Warning)
-        box.setTextFormat(Qt.RichText)
-        box.setText("<br><br>".join(msg))
-        box.addButton(QMessageBox.Close)
-        box.exec_()
+        return msg, bool(al['aligned'])
+
+    def _deadLayer(self, kind, path, name, meta):
+        """ Layer 'Mortos' of a .cseis made from records: the receivers that
+        recorded nothing (left out of the .cseis, in the .json dead_*) --
+        grey crosses, not plotted. Removes an old one when there are none. """
+        lkey = 'dead_%s_%s' % (kind, os.path.abspath(path))
+        ids = (meta or {}).get('dead_ids') or []
+        if not ids:
+            if lkey in self.layers:
+                self._unloadLayer(lkey)
+                if lkey in self.layerOrder:
+                    self.layerOrder.remove(lkey)
+            return
+        lines, obns = noise.lineObn(ids)
+        lay = self._memLayer('Point', [
+            ('id', QVariant.String), ('linha', QVariant.Int),
+            ('receptor', QVariant.Int), ('profundidade', QVariant.Double),
+            ('estado', QVariant.String)])
+        feats = []
+        for i, sid in enumerate(ids):
+            x, y = meta['dead_x'][i], meta['dead_y'][i]
+            if not (x or y):
+                continue
+            f = QgsFeature(lay.fields())
+            f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(float(x), float(y))))
+            z = meta.get('dead_z', [None] * len(ids))[i]
+            f.setAttributes([str(sid), int(lines[i]), int(obns[i]),
+                             None if z is None else float(z), 'morto'])
+            feats.append(f)
+        if not feats:
+            return
+        lay.dataProvider().addFeatures(feats)
+        lay.updateExtents()
+        self._addGeneratedLayer(
+            lkey, 'Mortos %s %s -- %d receptores sem sinal'
+            % (DATA_KINDS[kind]['name'], name, len(feats)), lay, path, 'point',
+            style=dict(color=QColor('#808080'), size=3.5, shape='cross'))
 
     @staticmethod
     def _h5Report(meta, cseis, when):
@@ -3233,15 +3378,19 @@ class MainWindow(QMainWindow):
         nrec = np.asarray(meta.get('nrec') or [], dtype=int)
         gap = np.asarray(meta.get('gap_s') or [], dtype=float)
         dead = np.asarray(meta.get('dead') or [], dtype=bool)
-        out = ["HDF5 <b>%s</b> (componente %s) juntado em <b>%s</b>: registros de "
-               "%g s por receptor (%s)."
-               % (os.path.basename(meta.get('source_h5', ''))
+        out = ["%s <b>%s</b> (componente %s) juntado em <b>%s</b>: <b>um traco "
+               "continuo por receptor</b>, feito dos registros de %g s (%s por "
+               "receptor)."
+               % (meta.get('source_kind', 'HDF5'),
+                  os.path.basename(meta.get('source_h5', ''))
                   if len(meta.get('source_h5s') or ()) < 2 else
                   '%d arquivos' % len(meta['source_h5s']),
                   meta.get('component', '?'), os.path.basename(cseis),
                   meta.get('rec_s', 0),
                   ('%d' % nrec[0]) if len(nrec) and np.ptp(nrec) == 0 else
                   ('%d a %d' % (nrec.min(), nrec.max()) if len(nrec) else '?'))]
+        if meta.get('warn'):
+            out.append("<font color='#b00000'><b>ATENCAO</b>: %s</font>" % meta['warn'])
         diff = meta.get('clock_diff_s')
         if len(first) and diff:
             out.append("<font color='#b00000'><b>Dois horarios no arquivo</b>: "
@@ -3266,6 +3415,13 @@ class MainWindow(QMainWindow):
                                     ', '.join(ids[i] for i in k[:6] if i < len(ids))))
         elif len(gap):
             out.append("Registros continuos em todos os receptores (sem buracos).")
+        dids = meta.get('dead_ids') or []
+        if dids:
+            out.append("<font color='#b00000'><b>%d receptor(es) mortos</b> (sinal "
+                       "constante), fora do .cseis e na camada <i>Mortos</i> "
+                       "(cruz cinza): %s%s. Vivos: %d.</font>"
+                       % (len(dids), ', '.join(dids[:10]),
+                          ' ...' if len(dids) > 10 else '', len(ids)))
         if dead.any():
             k = np.flatnonzero(dead)
             out.append("<font color='#b00000'>%d receptor(es) mortos (sinal "
