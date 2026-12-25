@@ -2,6 +2,7 @@ import os
 import json
 import glob
 import math
+import re
 import shutil
 import tempfile
 import datetime
@@ -57,8 +58,8 @@ import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
 #
 # Two kinds of layers:
 #   - fixed ascii layers (LAYER_DEFS): PRM receivers and OBN
-#     receivers, from Load layers > New ascii layers;
-#   - any number of GPKG/OGR layers, from Load layers > Input GPKG layers,
+#     receivers, from Import layers > New ascii layers;
+#   - any number of GPKG/OGR layers, from Import layers > Input GPKG layers,
 #     each with a user-given name.
 #
 # The fixed layers are data-driven: every entry in LAYER_DEFS gets its own
@@ -103,7 +104,7 @@ MARKER_SHAPES = (
 # shapes drawn only with a stroke (no fill) -- their stroke takes the color
 LINE_ONLY_SHAPES = ('cross', 'cross2', 'line')
 
-# Load layers > Input GPKG layers...: any number of vector layers (points,
+# Import layers > Input GPKG layers...: any number of vector layers (points,
 # lines or polygons) from GeoPackage or any other OGR format. Each table
 # loaded becomes its own layer, named by the user (a nickname -- the file
 # name is suggested). Default colors cycle through this list.
@@ -115,12 +116,12 @@ GPKG_FILTER = ("GeoPackage (*.gpkg);;"
 
 # One entry per point layer, in drawing order (first one is drawn on top).
 #   title  -- name shown in menus/messages
-#   icon   -- Qt resource used in the Load layers menu
+#   icon   -- Qt resource used in the Import layers menu
 #   shape  -- QgsSimpleMarkerSymbolLayer shape name
 #   color/size/opacity -- default styling (overridable in Preferences)
-#   formats -- where it can be loaded from: 'txt' (Load layers > New ascii
+#   formats -- where it can be loaded from: 'txt' (Import layers > New ascii
 #              layers); GPKG goes through Input GPKG layers (any layer)
-#   group  -- a separator is put between groups in the Load layers menus
+#   group  -- a separator is put between groups in the Import layers menus
 #   txt_layouts -- optional: accepted column layouts of a header-less
 #              ascii file, each a tuple of (name, type) pairs in file
 #              order (must include 'x' and 'y'); each line is read with
@@ -205,7 +206,7 @@ NOISE_DEFAULTS = dict(kind='drilling', x=None, y=None, depth=10.0, f0=8.0,
                       vsg_rcv='line', vsg_radius=5000.0, vsg_sym=False,
                       vsg_maxlag=None, vsg_plot_mode='window', vsg_root_chosen='',
                       vsg_root_last='', tomo={}, data_dirs=[], data_dir_pick='',
-                      lines_dir_obn='', lines_dir_prm='',
+                      lines_dir_obn='', lines_dir_prm='', bathy_last={},
                       **{'ms_' + k: v for k, v in noise.MICRO_DEFAULTS.items()})
 # Modelagem de Ruido > VSGs por interferometria: <data>/VSG/<file>/ (beside the
 # recorded data: DATA/VSG; modeled noise: NOISE/VSG)
@@ -253,14 +254,14 @@ HELP_HTML = """
 <h2>SEISPAS 1.0 -- Manual rapido</h2>
 <p><b>SEISPAS</b> (antes <i>PRM analysis</i>): visualizador de mapa derivado do app OBN Design: <b>PRM receivers</b> e
 <b>OBN receivers</b> (ascii) e quantas camadas GPKG forem necessarias.</p>
-<p><b>Load layers > Input GPKG layers...</b> (Ctrl+S) -- carrega quantas camadas
+<p><b>Import layers > Input GPKG layers...</b> (Ctrl+S) -- carrega quantas camadas
 quiser (GeoPackage, shapefile ou qualquer formato que o OGR leia; pontos,
 linhas ou poligonos; varios arquivos de uma vez). Para cada camada o
 programa pede um <b>nome (apelido)</b>, sugerindo o nome do arquivo; a
 camada entra no topo do Layer Order e pode ser renomeada depois (botao
 direito &gt; Renomear camada). Nome e estilo ficam lembrados para a
 proxima vez que o mesmo arquivo for carregado.</p>
-<p><b>Load layers > New ascii layers</b> (arquivo .txt delimitado por
+<p><b>Import layers > New ascii layers</b> (arquivo .txt delimitado por
 espacos/tabs) -- carrega <b>PRM receivers</b> e <b>OBN receivers</b>.
 Atalho na barra de ferramentas: o botao <b>R</b> azul (Receptores) -- clique
 (esquerdo ou direito) e escolha <b>Carregar OBN receivers</b> ou <b>Carregar
@@ -283,8 +284,10 @@ PROFUNDIDADE</code> (sem data) e <code>X Y Z ANO DIA HORA MIN SEG</code> (o
 coord.txt antigo, sem ID). Os campos que faltam ficam vazios.</li>
 </ul>
 <p><b>Batimetria</b> (icone na barra, Ctrl+9, ou Computation) -- pergunta a
-camada (<b>OBN receivers</b>, campo depth, ou <b>PRM receivers</b>, campo depth)
-e faz o mesmo calculo do Fundo do Mar do nodesqc: interpola (IDW, 12
+camada de pontos e o campo de profundidade: qualquer camada <b>importada</b>
+(Import layers &gt; Input GPKG layers) ou <b>carregada</b> (OBN/PRM receivers,
+campo depth; Load Data, campo lamina_dagua) -- o campo e sugerido pelo nome
+(depth, lamina_dagua, profundidade, wd, z...) -- e faz o mesmo calculo do Fundo do Mar do nodesqc: interpola (IDW, 12
 vizinhos, peso 1/d&sup2;) os valores numa grade regular e gera, da MESMA
 grade, um <b>raster</b> e as <b>curvas de nivel</b> (marching squares), como
 camadas separadas no Layer Order, salvas em
@@ -1055,7 +1058,7 @@ incoerente.</li>
 file"), <b>Set Project CRS</b> (CRS do mapa e das coordenadas dos .txt),
 <b>New / Save / Save As / Open Project</b> (guarda as configuracoes -- CRS,
 pasta, cores, View -- num arquivo .json do projeto; as camadas em si sao
-recarregadas pelo menu Load layers) e <b>Show Project Info</b>. Se a Work
+recarregadas pelo menu Import layers) e <b>Show Project Info</b>. Se a Work
 Directory tiver um <code>prm_project.json</code>, ele e aberto
 automaticamente quando o programa inicia (e oferecido ao trocar de Work
 Directory).</p>
@@ -1086,7 +1089,7 @@ desligar),
 no canto direito da barra, <b>Snapshot</b> (Ctrl+7: salva o mapa como esta na tela, com Layer Order e
 legenda, em PNG na pasta <code>SNAPSHOTS</code> da Work Directory) e
 <b>Snapshots</b> (Ctrl+8: ver, reordenar, comparar 2 ou mais -- alternar ou
-grade --, renomear e apagar os snapshots; tambem em Load layers).</p>
+grade --, renomear e apagar os snapshots; tambem em Import layers).</p>
 """
 
 
@@ -1347,7 +1350,7 @@ class MainWindow(QMainWindow):
 
         # Load layers: Input GPKG layers (any number, each with a nickname)
         # and New ascii layers (one entry per LAYER_DEFS layer).
-        layerMenu = self.layerMenu = menubar.addMenu('Load layers')
+        layerMenu = self.layerMenu = menubar.addMenu('Import layers')
         gpkgAct = QAction(QIcon(':/icons/open.png'), 'Input GPKG layers...', self)
         gpkgAct.setStatusTip('Load one or more GeoPackage (or other OGR) layers; '
                              'each one gets a name you choose')
@@ -1394,11 +1397,10 @@ class MainWindow(QMainWindow):
 
         # Computation
         compMenu = menubar.addMenu('Computation')
-        for src in BATHY_SOURCES:
-            self._addMenuAction(compMenu,
-                'Batimetria -- %s...' % self._bathyLabel(src),
-                lambda _=False, s=src: self.computeBathymetry(s),
-                tip='Raster + curvas de nivel (IDW, como o Fundo do Mar do nodesqc)')
+        self._addMenuAction(compMenu, 'Batimetria (camada importada ou carregada)...',
+            self.computeBathymetryToolbar,
+            tip='Raster + curvas de nivel (IDW) da profundidade de uma camada de '
+                'pontos: importada (GPKG) ou carregada (ascii, Load Data)')
         self._addMenuAction(compMenu, 'Curvas de nivel (do raster)...',
                             self.contoursToolbar,
                             tip='Equidistancia/cores e (re)calculo das curvas '
@@ -1649,8 +1651,8 @@ class MainWindow(QMainWindow):
         self.toolbar.addSeparator()
         self.actionBathy = self._addToolAction(
             "fmar.png", 'Batimetria', "Ctrl+9",
-            'Batimetria: raster + curvas de nivel (pergunta a camada: OBN '
-            'receivers ou PRM receivers)', slot=self.computeBathymetryToolbar)
+            'Batimetria: raster + curvas de nivel (pergunta a camada, importada '
+            'ou carregada, e o campo de profundidade)', slot=self.computeBathymetryToolbar)
         self.actionContours = self._addToolAction(
             "curves.png", 'Curvas de nivel', "Ctrl+0",
             'Curvas de nivel: equidistancia/cores e (re)calculo a partir do '
@@ -2111,7 +2113,7 @@ class MainWindow(QMainWindow):
     # Input GPKG layers
     # ------------------------------------------------------------------
     def inputGpkgLayers(self):
-        """ Load layers > Input GPKG layers...: pick one or more files
+        """ Import layers > Input GPKG layers...: pick one or more files
         (GeoPackage or any OGR format); every vector table in them is
         loaded as its own layer, ON TOP of the layer order, after asking
         a name for it (the file name -- plus the table name when the file
@@ -2289,14 +2291,109 @@ class MainWindow(QMainWindow):
         tag = BATHY_SOURCES[src]['tag']
         return 'bathy_raster_' + tag, 'bathy_contour_' + tag
 
+    def _bathyTitle(self, src):
+        d = BATHY_SOURCES[src]
+        if 'layer' in d:
+            return d['name']
+        return LAYER_DEFS[src]['title']
+
+    def _bathyLayerKey(self, src):
+        return BATHY_SOURCES[src].get('layer', src)
+
     def _bathyLabel(self, src):
-        return "%s (%s)" % (LAYER_DEFS[src]['title'], BATHY_SOURCES[src]['field'])
+        return "%s (%s)" % (self._bathyTitle(src), BATHY_SOURCES[src]['field'])
+
+    BATHY_FIELD_GUESS = ('depth', 'lamina_dagua', 'profundidade', 'water_depth', 'wd',
+                         'prof', 'z', 'elev', 'elevation', 'cota')
+
+    def _bathyCandidates(self):
+        """ Point layers on the map with a numeric field: [(key, label,
+        [fields])] -- imported (Import layers > GPKG) or loaded (ascii
+        receivers, Load Data). Generated layers (bathymetry...) left out. """
+        out = []
+        for key in self.layerOrder:
+            lay = self.layers.get(key)
+            d = self.dynDefs.get(key, {})
+            if not isinstance(lay, QgsVectorLayer) or d.get('bathy') or \
+                    lay.geometryType() != QgsWkbTypes.PointGeometry:
+                continue
+            flds = [f.name() for f in lay.fields() if f.isNumeric() and f.name() != 'fid']
+            if not flds:
+                continue
+            if key.startswith('gpkg_'):
+                kind = 'importada'
+            elif key in LAYER_DEFS:
+                kind = 'carregada'
+            elif d.get('data'):
+                kind = 'carregada, Load Data'
+            else:
+                kind = 'gerada'
+            out.append((key, "%s  (%s, %d pontos)" % (self._title(key), kind,
+                                                       lay.featureCount()), flds))
+        return out
+
+    def _askBathyLayer(self, title):
+        """ Dialog: layer (imported or loaded) + depth field -> bathymetry
+        source key (registered in BATHY_SOURCES), or None. """
+        cands = self._bathyCandidates()
+        if not cands:
+            QMessageBox.warning(self, title,
+                "Nenhuma camada de pontos com campo numerico no mapa: importe "
+                "(Import layers > Input GPKG layers) ou carregue (Import layers > "
+                "New ascii layers, Load Data) antes.")
+            return None
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        form = QFormLayout(dlg)
+        lay_box = QComboBox()
+        for key, label, _f in cands:
+            lay_box.addItem(label, key)
+        fld_box = QComboBox()
+        form.addRow("Camada:", lay_box)
+        form.addRow("Profundidade (campo):", fld_box)
+        last = self.noiseSettings.get('bathy_last') or {}
+
+        def fill(_=None):
+            key = lay_box.currentData()
+            flds = next(f for k, _l, f in cands if k == key)
+            fld_box.clear()
+            fld_box.addItems(flds)
+            low = [f.lower() for f in flds]
+            want = last.get(self._title(key)) or next(
+                (flds[low.index(g)] for g in self.BATHY_FIELD_GUESS if g in low), flds[0])
+            fld_box.setCurrentIndex(max(0, fld_box.findText(want)))
+        lay_box.currentIndexChanged.connect(fill)
+        prev = last.get('_layer')
+        i = next((k for k, c in enumerate(cands) if self._title(c[0]) == prev), None)
+        if i is None:
+            i = next((k for k, c in enumerate(cands) if c[0] in BATHY_SOURCES), 0)
+        lay_box.setCurrentIndex(i)
+        fill()
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
+        bb.button(QDialogButtonBox.Ok).setText("Calcular")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        key, field = lay_box.currentData(), fld_box.currentText()
+        name = self._title(key)
+        last = dict(last, _layer=name, **{name: field})
+        self.noiseSettings['bathy_last'] = last
+        if key in BATHY_SOURCES and 'layer' not in BATHY_SOURCES[key] and \
+                BATHY_SOURCES[key]['field'] == field:
+            return key                       # OBN / PRM receivers as before
+        tag = re.sub(r'[^A-Za-z0-9]+', '_', "%s_%s" % (name, field)).strip('_').lower()
+        src = 'lyr_' + tag
+        BATHY_SOURCES[src] = dict(field=field, tag=tag, name=name, layer=key)
+        self.bathySettings.setdefault(src, dict(BATHY_DEFAULTS))
+        return src
 
     def _bathyPoints(self, src):
         """(x, y, z) of every point of `src` with a valid Z; (pts, skipped)."""
         field = BATHY_SOURCES[src]['field']
         points, skipped = [], 0
-        for feat in self.layers[src].getFeatures():
+        for feat in self.layers[self._bathyLayerKey(src)].getFeatures():
             geom = feat.geometry()
             try:
                 z = float(feat[field])
@@ -2322,7 +2419,7 @@ class MainWindow(QMainWindow):
 
     def computeBathymetryToolbar(self):
         """Toolbar Batimetria: ask the source, then compute raster + curves."""
-        src = self._askBathySource('Batimetria', list(BATHY_SOURCES))
+        src = self._askBathyLayer('Batimetria')
         if src:
             self.computeBathymetry(src)
 
@@ -2332,11 +2429,10 @@ class MainWindow(QMainWindow):
         same grid), saved in GPKG_out and added as two layers. Cell size
         and contour interval are automatic ((extent)/60 and (Z range)/10)
         unless set in the raster / contour dialogs, as in nodesqc. """
-        title = 'Batimetria -- %s' % LAYER_DEFS[src]['title']
-        if src not in self.layers:
+        title = 'Batimetria -- %s' % self._bathyTitle(src)
+        if self._bathyLayerKey(src) not in self.layers:
             QMessageBox.warning(self, title,
-                "Carregue antes a camada %s (Load layers > New ascii layers)."
-                % LAYER_DEFS[src]['title'])
+                "A camada %s nao esta no mapa (Import layers)." % self._bathyTitle(src))
             return
         cfg = self.bathySettings[src]
         points, skipped = self._bathyPoints(src)
@@ -4263,7 +4359,7 @@ class MainWindow(QMainWindow):
             return True
         QMessageBox.warning(self, title,
             "Carregue antes a camada OBN receivers ou PRM receivers "
-            "(Load layers > New ascii layers).")
+            "(Import layers > New ascii layers).")
         return False
 
     def pickNoiseSource(self):
@@ -7750,7 +7846,7 @@ class MainWindow(QMainWindow):
     # Keys: input_dir, output_dir, project_crs, canvas_color,
     # view_statusbar and, per layer, <key>_color / <key>_size /
     # <key>_opacity / view_<key>_layer. Layers themselves are NOT saved --
-    # reload them from the Load layers menu after opening a project.
+    # reload them from the Import layers menu after opening a project.
     # ------------------------------------------------------------------
     def _paramsFilePath(self):
         return os.path.join(APP_DIR, PARAMS_FILENAME)
@@ -7820,7 +7916,7 @@ class MainWindow(QMainWindow):
         bs = params.get('bathy_settings')
         if isinstance(bs, dict):
             for src, vals in bs.items():
-                if src in self.bathySettings and isinstance(vals, dict):
+                if isinstance(vals, dict):
                     self.bathySettings[src] = dict(BATHY_DEFAULTS, **{
                         k: v for k, v in vals.items() if k in BATHY_DEFAULTS})
         ns = params.get('noise_settings')
