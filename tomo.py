@@ -371,7 +371,7 @@ def correlatePairs(sel, p=None, progress=None, scratch=None):
                 r0, r1 = row0[i], row0[i + 1]
                 S[r0:r1] += U[i + 1:] * np.conj(U[i])
                 cnt[r0:r1] += ok[i + 1:]
-        if progress is not None and progress(w + 1, nwin) is False:
+        if progress is not None and progress(w + 1, nwin, 'janelas') is False:
             return None
     tmp = []
     if scratch:
@@ -416,7 +416,7 @@ def correlatePairs(sel, p=None, progress=None, scratch=None):
         TWO[c0:c1] = two / np.where(m2 > 0, m2, 1.0)[:, None]
         SYM[c0:c1] = sym / np.where(ms > 0, ms, 1.0)[:, None]
         del two, pos, neg, sym
-        if progress is not None and progress(nwin, nwin) is False:
+        if progress is not None and progress(c1, npair, 'pares') is False:
             return _drop(tmp)
     del S
     pairs = [dict(k=k, a=int(ia[k]), b=int(ib[k]), dist=float(dist[k]),

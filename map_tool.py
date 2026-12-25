@@ -688,3 +688,72 @@ class MoveSelectionTool(QgsMapToolEmitPoint):
         self.start_point = None
         if abs(dx) > 1e-9 or abs(dy) > 1e-9:
             self.move_complete.emit(dx, dy)
+
+
+class SelectTool(QgsMapToolEmitPoint):
+    """ SEISPAS arrow tool. mode 'line': a click emits picked(point,
+    button, modifiers); 'rect' / 'circle': a left drag draws the area and
+    emits area(geometry, modifiers) on release (a drag shorter than a few
+    pixels counts as a click). The right button always emits picked. """
+
+    picked = pyqtSignal(QgsPointXY, int, int)
+    area = pyqtSignal(QgsGeometry, int)
+
+    def __init__(self, canvas):
+        self.canvas = canvas
+        QgsMapToolEmitPoint.__init__(self, canvas)
+        self.mode = 'line'
+        self.start = None
+        self.start_px = None
+        self.rubberband = None
+
+    def _band(self):
+        if self.rubberband is None:
+            self.rubberband = QgsRubberBand(self.canvas, QgsWkbTypes.PolygonGeometry)
+            self.rubberband.setColor(QColor(255, 200, 0, 70))
+            self.rubberband.setStrokeColor(QColor(200, 120, 0))
+            self.rubberband.setWidth(1)
+        return self.rubberband
+
+    def _geom(self, p):
+        a = self.start
+        if self.mode == 'rect':
+            pts = [QgsPointXY(a.x(), a.y()), QgsPointXY(p.x(), a.y()),
+                   QgsPointXY(p.x(), p.y()), QgsPointXY(a.x(), p.y()),
+                   QgsPointXY(a.x(), a.y())]
+        else:
+            r = math.hypot(p.x() - a.x(), p.y() - a.y())
+            n = 64
+            pts = [QgsPointXY(a.x() + r * math.cos(2 * math.pi * i / n),
+                              a.y() + r * math.sin(2 * math.pi * i / n))
+                   for i in range(n + 1)]
+        return QgsGeometry.fromPolygonXY([pts])
+
+    def canvasPressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.mode in ('rect', 'circle'):
+            self.start = self.toMapCoordinates(e.pos())
+            self.start_px = e.pos()
+            self._band().reset(QgsWkbTypes.PolygonGeometry)
+
+    def canvasMoveEvent(self, e):
+        if self.start is not None:
+            self._band().setToGeometry(self._geom(self.toMapCoordinates(e.pos())), None)
+
+    def canvasReleaseEvent(self, e):
+        p = self.toMapCoordinates(e.pos())
+        mods = int(e.modifiers())
+        if self.start is not None and e.button() == Qt.LeftButton:
+            self._band().reset(QgsWkbTypes.PolygonGeometry)
+            moved = (e.pos() - self.start_px).manhattanLength() > 4
+            g = self._geom(p) if moved else None
+            self.start = None
+            if g is not None:
+                self.area.emit(g, mods)
+                return
+        self.picked.emit(p, int(e.button()), mods)
+
+    def deactivate(self):
+        if self.rubberband is not None:
+            self.rubberband.reset(QgsWkbTypes.PolygonGeometry)
+        self.start = None
+        QgsMapToolEmitPoint.deactivate(self)

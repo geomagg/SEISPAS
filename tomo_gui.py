@@ -3,6 +3,7 @@ on the map and the correlation of every pair with the supergather. The
 calculations are in tomo.py; the files are the ones the SeaView 'SW
 Tomografia' reads for its next steps (pick, QC, section, maps)."""
 import os
+import time
 
 import numpy as np
 from PyQt5.QtCore import Qt, QVariant
@@ -169,6 +170,16 @@ class SubarrayWindow(QDialog):
                               % (len(self.lines), len(feats)), lay,
                               self.folder.text(), 'point',
                               style=dict(color=QColor('#606060'), size=2.5, shape='circle'))
+        # the Load Data layer of this folder already shows these nodes: this
+        # one stays only inside (subarray drawing / map selection), not drawn
+        folder = os.path.abspath(self.folder.text().strip() or '.')
+        for k, d in mw.dynDefs.items():
+            if d.get('data') and k in mw.layers and k != NODES_KEY:
+                dirs = {os.path.dirname(os.path.abspath(q)) for q in mw._dataLayerFiles(k)}
+                if dirs == {folder}:
+                    if NODES_KEY in mw.layerOrder:
+                        mw.layerOrder.remove(NODES_KEY)
+                    break
         mw.refreshCanvas()
 
     def zoomNodes(self):
@@ -536,27 +547,52 @@ class XcorrDialog(QDialog):
                 self, title, "A pasta ja tem resultados:\n%s\nSobrescrever?" % out) \
                 != QMessageBox.Yes:
             return
-        prog = QProgressDialog("Correlacionando %d pares..." % (len(sel) * (len(sel) - 1) // 2),
-                               "Parar", 0, 1, self)
-        prog.setWindowTitle(title)
+        npair = len(sel) * (len(sel) - 1) // 2
+        # one bar for the whole run: windows 0-75 %, pair traces 75-92 %,
+        # supergather 92-95 %, files 95-100 %
+        SPAN = {'janelas': (0, 750), 'pares': (750, 920), 'supergather': (920, 950),
+                'gravando': (950, 1000)}
+        prog = QProgressDialog("Correlacionando %d nodes (%d pares)..." % (len(sel), npair),
+                               "Parar", 0, 1000, self)
+        prog.setWindowTitle("%s -- supergather %s" % (title, s['name']))
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(0)
+        prog.setMinimumWidth(520)
+        prog.setValue(0)
         prog.show()
         QApplication.processEvents()
+        t_start = time.time()
 
-        def on_progress(k, n):
-            prog.setMaximum(n)
-            prog.setValue(k)
+        def stage(name, k=0, n=1, text=None):
+            a, b = SPAN[name]
+            v = a + (b - a) * (k / float(max(n, 1)))
+            prog.setValue(int(v))
+            el = time.time() - t_start
+            eta = ""
+            if v > 5:
+                rest = el * (1000.0 - v) / v
+                eta = "  --  falta ~%s" % (time.strftime('%H:%M:%S', time.gmtime(rest))
+                                          if rest >= 3600 else "%d min %02d s" % divmod(int(rest), 60))
+            prog.setLabelText("%s\n%d nodes, %d pares  --  %d min %02d s%s" % (
+                text, len(sel), npair, int(el) // 60, int(el) % 60, eta))
             QApplication.processEvents()
             return not prog.wasCanceled()
+
+        def on_progress(k, n, phase='janelas'):
+            if phase == 'pares':
+                return stage('pares', k, n, "Montando os tracos dos pares: %d de %d" % (k, n))
+            return stage('janelas', k, n, "Correlacionando: janela %d de %d" % (k, n))
         QApplication.setOverrideCursor(Qt.WaitCursor)
         res = None
         try:
             res = tomo.correlatePairs(sel, p, on_progress, scratch=out)
             if res is None:
                 return
+            stage('supergather', 0, 1, "Empilhando o supergather (classes de %g m)..." % p['dx'])
             sg = tomo.supergather(res, p)
+            stage('gravando', 0, 1, "Gravando pares.cseis, supergather.cseis... em %s" % out)
             tomo.write(out, res, sg, sel, p, s['name'], self.file.text())
+            stage('gravando', 1, 1, "Pronto")
         except MemoryError:
             QMessageBox.warning(self, title, "Memoria insuficiente para %d nodes: use menos "
                                 "nodes, banda ou janela menor." % len(sel))

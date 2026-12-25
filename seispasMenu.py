@@ -26,7 +26,7 @@ from PyQt5.QtGui import (QIcon, QColor, QPixmap, QPainter, QPen, QFontMetrics,
 from PyQt5.QtCore import (Qt, QUrl, QUrlQuery, QVariant, QSize, QPoint,
                           QRectF, QPointF, QEvent, QTimer, QProcess)
 from qgis.gui import (QgsMapCanvas, QgsMapToolZoom, QgsMapToolPan,
-                      QgsMapToolEmitPoint,
+                      QgsMapToolEmitPoint, QgsRubberBand,
                       QgsProjectionSelectionDialog)
 from qgis.core import (QgsProject, QgsVectorLayer, QgsFeatureRequest,
                        QgsMarkerSymbol, QgsSingleSymbolRenderer,
@@ -42,7 +42,7 @@ from qgis.core import (QgsProject, QgsVectorLayer, QgsFeatureRequest,
                        QgsMarkerLineSymbolLayer, QgsSimpleMarkerSymbolLayer,
                        Qgis)
 
-from map_tool import MeasureTool, infoTool, RectSelectTool
+from map_tool import MeasureTool, infoTool, RectSelectTool, SelectTool
 from map_panels import MovablePanel, DraggableLegend, clamp_to_parent
 import snapshots
 import seafloor
@@ -206,7 +206,7 @@ NOISE_DEFAULTS = dict(kind='drilling', x=None, y=None, depth=10.0, f0=8.0,
                       vsg_rcv='line', vsg_radius=5000.0, vsg_sym=False,
                       vsg_maxlag=None, vsg_plot_mode='window', vsg_root_chosen='',
                       vsg_root_last='', tomo={}, data_dirs=[], data_dir_pick='',
-                      lines_dir_obn='', lines_dir_prm='', bathy_last={},
+                      lines_dir_obn='', lines_dir_prm='', bathy_last={}, spiral={},
                       **{'ms_' + k: v for k, v in noise.MICRO_DEFAULTS.items()})
 # Modelagem de Ruido > VSGs por interferometria: <data>/VSG/<file>/ (beside the
 # recorded data: DATA/VSG; modeled noise: NOISE/VSG)
@@ -239,6 +239,13 @@ DATA_KINDS = {'obn': dict(sub='OBN', name='OBN',
                                  "SeaSeis em registros (*.cseis);;"
                                  "So HDF5 (*.h5 *.hdf5);;Todos os arquivos (*)")}
 DATA_SKIP = ('WORK', 'BRUTO', 'TOMO', 'VSG')
+# arrow tool: line (Plotar ruido, VSG, Supergather) or area (only Supergather)
+SEL_MODES = (('line', 'Selecionar por linha (Plotar ruido, VSG, Supergather)'),
+             ('rect', 'Selecionar por retangulo (so Supergather)'),
+             ('circle', 'Selecionar por circulo (so Supergather)'),
+             ('spiral', 'Espiral de Fibonacci a partir de um OBN (so Supergather)'))
+GOLDEN = (1.0 + 5 ** 0.5) / 2.0
+GOLDEN_ANGLE = 360.0 * (1.0 - 1.0 / GOLDEN)      # 137.508 deg
 DATA_RMS_FACTOR = 10   # Load Data PRM: warn about receivers this much louder/weaker
 DATA_NEAR_M = 50.0     # a trace and a layer receiver closer than this = same
 # Beamforming do ruido: rasters in NOISE/BeamForming
@@ -372,13 +379,30 @@ do <b>Plotar ruido</b>, do <b>VSG</b> e da <b>SW Tomografia</b>, onde se
 escolhe a linha (botao direito na camada &gt; plotar tambem abre o Plotar dado
 com todas as linhas). Uma pasta de exports em registros (fora de LINHAS) e
 juntada antes, como no item abaixo.</li>
-<li><b>Seta</b> (Selecionar linha, Ctrl+7) -- com o dado carregado, um clique
-num receptor seleciona a linha dele (amarelo; clicar noutra linha troca) e
-mostra no canto inferior direito do mapa a linha, o numero de nodes,
-comprimento, azimute, espacamento, lamina d'agua e duracao do arquivo; o
-<b>botao direito</b> abre
-<i>Plotar ruido</i> e <i>Calcular VSGs</i> dessa linha, so com os parametros
-(pasta e linha ja definidas). Clique fora limpa a selecao; Pan solta a
+<li><b>Seta</b> (Selecionar, Ctrl+7) -- com o dado carregado. O <b>modo</b> e
+escolhido na setinha ao lado do icone (ou botao direito nele, ou no menu do
+mapa): <b>linha</b> -- um clique num receptor seleciona a linha dele, clicar
+noutra troca, Ctrl+clique soma/tira linhas; <b>retangulo</b> / <b>circulo</b>
+-- arraste a area (Ctrl soma, Shift tira); <b>espiral de Fibonacci</b> --
+clique no OBN central: <i>caracol</i> (espiral aurea de um braco, r = r0
+&phi;<sup>2&theta;/&pi;</sup>, o raio cresce &phi; = 1,618 a cada quarto de volta;
+OBNs igualmente espacados em log r, entao as distancias entre pares ficam em
+escala log -- boa para dispersao de banda larga) ou <i>girassol</i> (angulo
+aureo 137,5&deg;, r = R&radic;(k/N): area e azimutes uniformes, distancias
+concentradas no meio). Parametros: nº de OBNs, raio maximo, r0 (padrao = o
+espacamento), azimute inicial e sentido; previa ao vivo no mapa (curva teorica,
+pontos x e OBNs escolhidos = o mais proximo de cada ponto, sem repetir, a menos
+de 0,75 do espacamento). Os nodes ficam amarelos e o canto
+inferior direito do mapa mostra a selecao (linha, nodes, comprimento,
+azimute, espacamento, lamina d'agua, duracao; ou nodes por linha, area,
+distancias entre pares e cobertura de azimutes em classes de 10&deg;).
+<b>Botao direito no mapa</b>: <i>Plotar ruido</i> e <i>Calcular VSGs</i> so com
+UMA linha selecionada por linha (selecao por area serve so ao supergather);
+<i>Supergather dos nodes selecionados</i> com qualquer selecao -- vira um
+subarranjo (nome sugerido L1281, Ret1, Circ1...) em
+<code>TOMO/subarranjos.txt</code> da pasta (ou
+<code>subarranjos_&lt;pasta&gt;.txt</code> se aquele for de outra pasta) e abre
+a correlacao dos pares e supergather. Clique fora limpa; Pan solta a
 ferramenta.</li>
 <li><b>Load Data &gt; Carregar arquivo(s) OBN</b> -- um <code>.cseis</code>
 de <code>DATA/OBN</code> (ex.: <code>DATA/OBN/L1281.cseis</code>), um traco
@@ -600,6 +624,8 @@ receptores, nao um tiro impulsivo; a assimetria causal/nao causal informa a
 direcao das fontes efetivas. Dispersao dos VSGs: D(&omega;, c) por
 phase-shift stacking (eq. 17).</p>
 <ul>
+<li>Ao apertar o botao, as <b>fontes virtuais ja calculadas</b> (estrelas verdes,
+como no Plotar VSG) aparecem no mapa; a linha nova entra assim que termina.</li>
 <li><b>Dados gravados</b>: escolha so a <b>Pasta</b> (ex.: <code>DATA/LINHAS</code>);
 entram todas as linhas dela (so os cabecalhos sao lidos) e a <b>Linha</b> abaixo
 escolhe qual -- no calculo so os tracos usados sao lidos do disco, e o conjunto
@@ -1546,9 +1572,11 @@ class MainWindow(QMainWindow):
         self.tool_vsgpick.canvasClicked.connect(self._vsgPicked)
         # Selecionar linha (arrow): left click = the line of a data node,
         # right click = menu Plotar ruido / VSG of that line
-        self.tool_linesel = QgsMapToolEmitPoint(self.map_canvas)
+        self.tool_linesel = SelectTool(self.map_canvas)
         self.tool_linesel.setCursor(Qt.ArrowCursor)
-        self.tool_linesel.canvasClicked.connect(self._lineSelClicked)
+        self.tool_linesel.picked.connect(
+            lambda p, b, m: self._lineSelClicked(p, Qt.MouseButton(b), m))
+        self.tool_linesel.area.connect(self._areaSelected)
         self._lineSel = None            # dict(key, line, files, all_files, n, rec)
         self.lineInfo = QLabel(self.map_canvas)    # box with the selected line (bottom-right)
         self.lineInfo.setTextFormat(Qt.RichText)
@@ -1594,6 +1622,20 @@ class MainWindow(QMainWindow):
         self.actionLineSel.triggered.connect(
             lambda: self.map_canvas.setMapTool(self.tool_linesel))
         self.toolbar.addAction(self.actionLineSel)
+        # selection mode: little arrow next to the icon or right click on it
+        self.selModeMenu = QMenu(self)
+        smg = QActionGroup(self.selModeMenu)
+        self.selModeActs = {}
+        for mode, label in SEL_MODES:
+            a = self.selModeMenu.addAction(label)
+            a.setCheckable(True)
+            smg.addAction(a)
+            a.triggered.connect(lambda _=False, m=mode: self.setSelMode(m))
+            self.selModeActs[mode] = a
+        btn = self.toolbar.widgetForAction(self.actionLineSel)
+        btn.setMenu(self.selModeMenu)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        self.setSelMode('line', activate=False)
         self.connect_action = self._addToolAction(
             "distance.png", 'Connect', "Ctrl+6", '', tool=self.tool_connect)
         # Connect mode (as in nodesqc): distance/azimuth or polygon area,
@@ -1925,7 +1967,7 @@ class MainWindow(QMainWindow):
         self._applyStyle(key)
 
         self._setVisible(key, True)
-        self.refreshCanvas(zoom=True)
+        self._fullZoomSoon()
         self.statusbar.showMessage('%s loaded: %s (%d features)'
                                    % (title, os.path.basename(path),
                                       layer.featureCount()), 5000)
@@ -2156,7 +2198,7 @@ class MainWindow(QMainWindow):
                 key = self._addGpkgLayer(layer, name.strip() or default, path, d.uri())
                 loaded.append(self._title(key))
         if loaded:
-            self.refreshCanvas(zoom=True)
+            self._fullZoomSoon()
             self._saveParams()
             self.statusbar.showMessage('GPKG layers loaded: %s'
                                        % ', '.join(loaded), 8000)
@@ -3716,7 +3758,7 @@ class MainWindow(QMainWindow):
             for k2 in dead:
                 dead[k2] += list((m or {}).get(k2) or [])
         self._deadLayer(kind, lfolder, short, dead)
-        self.refreshCanvas()
+        self._fullZoomSoon()
         # the noise dialogs (Plotar ruido, VSG...) and the SW Tomografia start here
         cfg = self.noiseSettings
         files = '; '.join(paths)
@@ -4110,7 +4152,7 @@ class MainWindow(QMainWindow):
                 style=dict(color=QColor('#0050c8' if kind == 'obn' else '#c85000'),
                            size=3.5, shape='square'), data=True)
             self._deadLayer(kind, path, name, h5meta)
-            self.refreshCanvas()
+            self._fullZoomSoon()
 
         # Plotar ruido (and the other noise dialogs) start on this file
 
@@ -6033,23 +6075,105 @@ class MainWindow(QMainWindow):
         return [q for q in self._noisePaths(self.dynDefs.get(key, {}).get('file') or '')
                 if os.path.isfile(q)]
 
-    def _lineSelClicked(self, point, button):
-        """ Arrow tool: left = select the line of the nearest data node;
-        right = (select it if the click is on a node, then) the menu. """
+    def setSelMode(self, mode, activate=True):
+        """ Arrow tool mode: 'line' (a click = the line of the node; Ctrl
+        adds/removes lines), 'rect' / 'circle' (drag = area; Ctrl adds,
+        Shift removes). An area selection only serves the Supergather. """
+        mode = mode if mode in dict(SEL_MODES) else 'line'
+        if getattr(self.tool_linesel, 'mode', None) != mode:
+            self._clearLineSel()
+        self.tool_linesel.mode = mode
+        for m, a in self.selModeActs.items():
+            a.setChecked(m == mode)
+        name = {'line': 'linha', 'rect': 'retangulo', 'circle': 'circulo',
+                'spiral': 'espiral de Fibonacci'}[mode]
+        self.actionLineSel.setText('Selecionar (%s)' % name)
+        self.actionLineSel.setToolTip(
+            'Selecionar por %s -- %s; botao direito no mapa: menu; no icone: modo'
+            % (name, 'clique num receptor (Ctrl soma linhas)' if mode == 'line'
+               else 'clique no OBN central' if mode == 'spiral'
+               else 'arraste a area (Ctrl soma, Shift tira)'))
+        if activate:
+            self.map_canvas.setMapTool(self.tool_linesel)
+            self._syncToolChecks()
+
+    def _lineSelClicked(self, point, button, mods=0):
+        """ Arrow tool click: left = (line mode) select the line of the
+        nearest data node, Ctrl toggles it in the selection; right = menu
+        (in line mode a click on another line selects it first). """
+        mode = self.tool_linesel.mode
         hit = self._nearestDataNode(point)
+        ctrl = bool(int(mods) & int(Qt.ControlModifier))
         if button == Qt.RightButton:
-            if hit is not None and (self._lineSel is None or
-                                    (hit[0], hit[1]) != (self._lineSel['key'],
-                                                         self._lineSel['line'])):
+            if mode == 'line' and hit is not None and not (
+                    self._lineSel and self._lineSel['key'] == hit[0]
+                    and hit[1] in self._lineSel['lines']):
                 self._selectLine(*hit)
             self._lineSelMenu()
             return
-        if hit is None:
-            self._clearLineSel()
-            self.statusbar.showMessage("Nenhum receptor de dado perto do clique "
-                                       "(carregue com Load Data)", 6000)
+        if mode == 'spiral':
+            hf = self._nearestDataFeature(point)
+            if hf is None:
+                self.statusbar.showMessage("Clique num OBN do dado carregado (centro da "
+                                           "espiral)", 6000)
+                return
+            self._spiralDialog(*hf)
             return
-        self._selectLine(*hit)
+        if mode != 'line':
+            if hit is None and not ctrl:
+                self._clearLineSel()
+            return
+        if hit is None:
+            if not ctrl:
+                self._clearLineSel()
+                self.statusbar.showMessage("Nenhum receptor de dado perto do clique "
+                                           "(carregue com Load Data)", 6000)
+            return
+        if ctrl and self._lineSel and self._lineSel['key'] == hit[0]:
+            lines = set(self._lineSel['lines']) ^ {hit[1]}
+            if not lines:
+                self._clearLineSel()
+                return
+            self._selectLines(hit[0], lines)
+        else:
+            self._selectLine(*hit)
+
+    def _areaSelected(self, geom, mods):
+        """ Arrow tool rect/circle: the data nodes inside -> selection
+        (Ctrl adds, Shift removes). """
+        mods = int(mods)
+        keys = [k for k, d in self.dynDefs.items() if d.get('data') and k in self.layers
+                and 'linha' in self.layers[k].fields().names()]
+        if self._lineSel and self._lineSel['key'] in keys:      # keep the same layer
+            keys.remove(self._lineSel['key'])
+            keys.insert(0, self._lineSel['key'])
+        root = QgsProject.instance().layerTreeRoot()
+        eng = QgsGeometry(geom)
+        for key in keys:
+            lay = self.layers[key]
+            node = root.findLayer(lay.id())
+            if node is not None and not node.isVisible():
+                continue
+            req = QgsFeatureRequest().setFilterRect(geom.boundingBox())
+            fids = {f.id() for f in lay.getFeatures(req) if eng.contains(f.geometry())}
+            if not fids and not (self._lineSel and self._lineSel['key'] == key):
+                continue
+            cur = set(self._lineSel['fids']) if self._lineSel and \
+                self._lineSel['key'] == key else set()
+            if mods & int(Qt.ShiftModifier):
+                cur -= fids
+            elif mods & int(Qt.ControlModifier):
+                cur |= fids
+            else:
+                cur = fids
+            if not cur:
+                self._clearLineSel()
+            else:
+                self._setSelection(key, cur, 'area')
+            return
+        if not (mods & (int(Qt.ControlModifier) | int(Qt.ShiftModifier))):
+            self._clearLineSel()
+        self.statusbar.showMessage("Nenhum receptor de dado na area", 6000)
 
     def _nearestDataNode(self, point):
         """ (layer key, line) of the data node nearest to point, or None. """
@@ -6073,66 +6197,114 @@ class MainWindow(QMainWindow):
         return best
 
     def _selectLine(self, key, line):
+        self._selectLines(key, {line})
+
+    def _selectLines(self, key, lines):
+        lay = self.layers[key]
+        fids = {f.id() for f in lay.getFeatures() if f['linha'] in lines}
+        self._setSelection(key, fids, 'line')
+
+    def _setSelection(self, key, fids, mode):
+        """ The selected nodes (feature ids of data layer `key`): drawn
+        (layer selection, yellow), described in the box at the bottom-right
+        and kept for the right-click menu. """
         lay = self.layers[key]
         names = lay.fields().names()
-        ids, bases = [], set()
-        for f in lay.getFeatures():
-            if f['linha'] == line:
-                ids.append(f.id())
-                if 'arquivo' in names and f['arquivo']:
-                    bases.add(str(f['arquivo']))
+        nf = 'node' if 'node' in names else ('receptor' if 'receptor' in names else None)
+        feats = list(lay.getFeatures(QgsFeatureRequest().setFilterFids(list(fids))))
+        lines = sorted({int(f['linha']) for f in feats})
+        bases = {str(f['arquivo']) for f in feats if 'arquivo' in names and f['arquivo']}
         files = self._dataLayerFiles(key)
         lfiles = [q for q in files if os.path.basename(q) in bases] if bases else files
         for k2, l2 in self.layers.items():          # one selection at a time
             if k2 != key and self.dynDefs.get(k2, {}).get('data'):
                 l2.removeSelection()
-        lay.selectByIds(ids)
+        lay.selectByIds(list(fids))
         rec = 'PRMs' if self.dynDefs[key].get('title', '').startswith('Dado PRM') else 'OBNs'
-        self._lineSel = dict(key=key, line=line, files=lfiles or files,
-                             all_files=files, n=len(ids), rec=rec)
-        self._showLineInfo(lay, ids)
-        self.statusbar.showMessage(
-            "Linha %d selecionada (%d %s). Botao direito: Plotar ruido / VSG."
-            % (line, len(ids), rec), 15000)
+        nodes = [(int(f['linha']), int(f[nf]) if nf else 0) for f in feats]
+        self._lineSel = dict(key=key, mode=mode, lines=lines, fids=set(fids), spiral=None,
+                             nodes=sorted(nodes), line=lines[0] if len(lines) == 1 else None,
+                             files=lfiles or files, all_files=files, n=len(feats), rec=rec)
+        self._showLineInfo(lay, list(fids))
+        if mode == 'line' and len(lines) == 1:
+            msg = "Linha %d selecionada (%d %s). Botao direito: Plotar ruido / VSG / " \
+                  "Supergather." % (lines[0], len(feats), rec)
+        else:
+            msg = "%d %s selecionados em %d linha(s). Botao direito: Supergather." % (
+                len(feats), rec, len(lines))
+        self.statusbar.showMessage(msg, 15000)
         self.refreshCanvas()
 
     def _showLineInfo(self, lay, ids):
-        """ Box at the bottom-right of the map: the selected line. """
+        """ Box at the bottom-right of the map: the selection. """
         sel = self._lineSel
         names = lay.fields().names()
         nf = 'node' if 'node' in names else ('receptor' if 'receptor' in names else None)
         feats = list(lay.getFeatures(QgsFeatureRequest().setFilterFids(ids)))
-        pairs = sorted([((int(f[nf]) if nf and f[nf] is not None else 0),
-                         f.geometry().asPoint()) for f in feats], key=lambda t: t[0])
-        nodes = [n for n, _ in pairs] if nf else []
-        pts = [q for _, q in pairs]
-        rows = ["<b style='font-size:13pt'>Linha %d</b>" % sel['line'],
-                "%d %s%s" % (sel['n'], sel['rec'],
-                             " (node %d a %d)" % (nodes[0], nodes[-1]) if nodes else "")]
-        if len(pts) > 1:
-            order = list(range(len(pts)))          # pts in node order
-            a, b = pts[0], pts[-1]
-            ln = math.hypot(b.x() - a.x(), b.y() - a.y())
-            az = math.degrees(math.atan2(b.x() - a.x(), b.y() - a.y())) % 360.0
-            sp = [math.hypot(pts[order[i + 1]].x() - pts[order[i]].x(),
-                             pts[order[i + 1]].y() - pts[order[i]].y())
-                  for i in range(len(order) - 1)]
-            rows.append("Comprimento %.1f km, azimute %.0f&deg;, espacamento %.0f m"
-                        % (ln / 1000.0, az, float(np.median(sp))))
         wf = next((n for n in ('lamina_dagua', 'profundidade') if n in names), None)
         z = [abs(float(f[wf])) for f in feats if wf and f[wf] not in (None, '') and f[wf] == f[wf]]
-        if z:
-            rows.append("Lamina d'agua %.0f a %.0f m" % (min(z), max(z)))
-        for q in sel['files'][:2]:
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter('ignore')
-                    tr, fs, _h = noise.readCseis(q, mmap=True, headers=False)
-                rows.append("%s: %.2f h a %g Hz" % (os.path.basename(q),
-                                                     tr.shape[1] / fs / 3600.0, fs))
-            except Exception:
-                rows.append(os.path.basename(q))
-        rows.append("<span style='color:#606060'>Botao direito: Plotar ruido / VSG</span>")
+        if sel['mode'] == 'line' and len(sel['lines']) == 1:
+            pairs = sorted([((int(f[nf]) if nf and f[nf] is not None else 0),
+                             f.geometry().asPoint()) for f in feats], key=lambda t: t[0])
+            nodes = [n for n, _ in pairs] if nf else []
+            pts = [q for _, q in pairs]
+            rows = ["<b style='font-size:13pt'>Linha %d</b>" % sel['line'],
+                    "%d %s%s" % (sel['n'], sel['rec'],
+                                 " (node %d a %d)" % (nodes[0], nodes[-1]) if nodes else "")]
+            if len(pts) > 1:
+                a, b = pts[0], pts[-1]
+                ln = math.hypot(b.x() - a.x(), b.y() - a.y())
+                az = math.degrees(math.atan2(b.x() - a.x(), b.y() - a.y())) % 360.0
+                sp = [math.hypot(pts[i + 1].x() - pts[i].x(), pts[i + 1].y() - pts[i].y())
+                      for i in range(len(pts) - 1)]
+                rows.append("Comprimento %.1f km, azimute %.0f&deg;, espacamento %.0f m"
+                            % (ln / 1000.0, az, float(np.median(sp))))
+            if z:
+                rows.append("Lamina d'agua %.0f a %.0f m" % (min(z), max(z)))
+            for q in sel['files'][:2]:
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter('ignore')
+                        tr, fs, _h = noise.readCseis(q, mmap=True, headers=False)
+                    rows.append("%s: %.2f h a %g Hz" % (os.path.basename(q),
+                                                         tr.shape[1] / fs / 3600.0, fs))
+                except Exception:
+                    rows.append(os.path.basename(q))
+            rows.append("<span style='color:#606060'>Botao direito: Plotar ruido / VSG / "
+                        "Supergather</span>")
+        else:
+            how = {'line': 'linhas', 'rect': 'retangulo', 'circle': 'circulo',
+                   'spiral': 'espiral'}[
+                'line' if sel['mode'] == 'line' else self.tool_linesel.mode]
+            per = {}
+            for ln, _n in sel['nodes']:
+                per[ln] = per.get(ln, 0) + 1
+            xs = [f.geometry().asPoint().x() for f in feats]
+            ys = [f.geometry().asPoint().y() for f in feats]
+            rows = ["<b style='font-size:13pt'>Selecao por %s</b>" % how,
+                    "%d %s em %d linha(s)" % (sel['n'], sel['rec'], len(per)),
+                    ", ".join("L%d: %d" % kv for kv in sorted(per.items())[:8])
+                    + (" ..." if len(per) > 8 else "")]
+            if len(xs) > 1:
+                rows.append("Area %.1f x %.1f km" % ((max(xs) - min(xs)) / 1000.0,
+                                                    (max(ys) - min(ys)) / 1000.0))
+            if sel.get('spiral'):
+                rows[0] = "<b style='font-size:13pt'>%s</b>" % sel['spiral']
+            if len(xs) > 1:
+                xa, ya = np.array(xs), np.array(ys)
+                ia, ib = np.triu_indices(len(xa), 1)
+                dd = np.hypot(xa[ib] - xa[ia], ya[ib] - ya[ia])
+                az = np.degrees(np.arctan2(xa[ib] - xa[ia], ya[ib] - ya[ia])) % 180.0
+                cov = len(set((az // 10).astype(int).tolist())) / 18.0
+                rows.append("%d pares: distancias %.1f a %.1f km (mediana %.1f); "
+                            "azimutes em %d%% das classes de 10&deg;"
+                            % (len(dd), dd.min() / 1000.0, dd.max() / 1000.0,
+                               np.median(dd) / 1000.0, round(100 * cov)))
+            if z:
+                rows.append("Lamina d'agua %.0f a %.0f m" % (min(z), max(z)))
+            rows.append("<span style='color:#606060'>Botao direito: Supergather"
+                        "%s</span>" % ("" if sel['mode'] == 'line' else
+                                       " (Plotar ruido e VSG: selecao por linha)"))
         self.lineInfo.setText("<br>".join(rows))
         self.lineInfo.adjustSize()
         self.lineInfo.show()
@@ -6146,25 +6318,304 @@ class MainWindow(QMainWindow):
         self.lineInfo.hide()
         self.refreshCanvas()
 
+    def _nearestDataFeature(self, point):
+        """ (layer key, feature) of the data node nearest to point (10 px). """
+        tol = 10 * self.map_canvas.mapUnitsPerPixel()
+        best, bd = None, None
+        root = QgsProject.instance().layerTreeRoot()
+        rect = QgsRectangle(point.x() - tol, point.y() - tol, point.x() + tol, point.y() + tol)
+        for key, d in self.dynDefs.items():
+            lay = self.layers.get(key)
+            if not d.get('data') or lay is None or 'linha' not in lay.fields().names():
+                continue
+            node = root.findLayer(lay.id())
+            if node is not None and not node.isVisible():
+                continue
+            for f in lay.getFeatures(QgsFeatureRequest().setFilterRect(rect)):
+                q = f.geometry().asPoint()
+                dd = math.hypot(q.x() - point.x(), q.y() - point.y())
+                if dd <= tol and (bd is None or dd < bd):
+                    best, bd = (key, f), dd
+        return best
+
+    @staticmethod
+    def spiralPoints(kind, n, rmax, r0, az0, ccw=False):
+        """ Ideal points (dx, dy) of a Fibonacci spiral around (0, 0), the
+        centre first. kind 'caracol': golden spiral r = r0 phi^(2 theta/pi)
+        (x phi per quarter turn) with the n-1 other points equally spaced
+        in log r from r0 to rmax (pair distances ~log-uniform); 'girassol':
+        Vogel r_k = rmax sqrt(k/(n-1)), theta_k = k * 137.5 deg (uniform
+        area, azimuths well spread). Angles: azimuth from north, clockwise
+        (ccw=True turns the other way). Also returns the curve (caracol). """
+        sg = -1.0 if ccw else 1.0
+        pts, curve = [(0.0, 0.0)], []
+        m = max(n - 1, 1)
+        if kind == 'girassol':
+            for k in range(1, n):
+                r = rmax * math.sqrt(k / float(m))
+                a = math.radians(az0 + sg * k * GOLDEN_ANGLE)
+                pts.append((r * math.sin(a), r * math.cos(a)))
+            return pts, curve
+        r0 = max(min(r0, rmax), 1e-6)
+        tmax = (math.pi / 2.0) * math.log(rmax / r0) / math.log(GOLDEN)
+        for k in range(m):
+            r = r0 * (rmax / r0) ** (k / float(max(m - 1, 1)))
+            t = (math.pi / 2.0) * math.log(r / r0) / math.log(GOLDEN)
+            a = math.radians(az0) + sg * t
+            pts.append((r * math.sin(a), r * math.cos(a)))
+        for j in range(201):
+            t = tmax * j / 200.0
+            r = r0 * GOLDEN ** (2.0 * t / math.pi)
+            a = math.radians(az0) + sg * t
+            curve.append((r * math.sin(a), r * math.cos(a)))
+        return pts, curve
+
+    def _spiralDialog(self, key, feat):
+        """ Spiral selection around the OBN `feat` of data layer `key`:
+        parameters with a live preview (ideal curve/points on the map and
+        the OBNs taken = nearest one to each ideal point, no repeats, at
+        most 0.75 x the node spacing away). OK keeps the selection. """
+        lay = self.layers[key]
+        c = feat.geometry().asPoint()
+        names = lay.fields().names()
+        nf = 'node' if 'node' in names else ('receptor' if 'receptor' in names else None)
+        allf = [(f.id(), f.geometry().asPoint()) for f in lay.getFeatures()]
+        fid_arr = np.array([a for a, _ in allf], dtype=np.int64)
+        X = np.array([q.x() for _, q in allf])
+        Y = np.array([q.y() for _, q in allf])
+        from scipy.spatial import cKDTree
+        tree = cKDTree(np.column_stack([X, Y]))
+        dnn = tree.query(np.column_stack([X, Y]), k=2)[0][:, 1]
+        spacing = float(np.median(dnn)) if len(dnn) else 500.0
+        cfg = dict(kind='caracol', n=30, rmax=10000.0, r0=0.0, az0=0.0, ccw=False)
+        cfg.update(self.noiseSettings.get('spiral') or {})
+        prev_sel = self._lineSel
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Espiral de Fibonacci -- centro L%d %s%s" % (
+            int(feat['linha']), 'R' if nf else '', int(feat[nf]) if nf else ''))
+        form = QFormLayout(dlg)
+        kind = QComboBox()
+        kind.addItem("Caracol (espiral aurea, 1 braco: distancias em escala log)", 'caracol')
+        kind.addItem("Girassol (angulo aureo 137,5 graus: area e azimutes uniformes)", 'girassol')
+        kind.setCurrentIndex(max(0, kind.findData(cfg['kind'])))
+        form.addRow("Tipo:", kind)
+        nbox = QSpinBox()
+        nbox.setRange(3, 2000)
+        nbox.setValue(int(cfg['n']))
+        form.addRow("OBNs (com o central):", nbox)
+
+        def dspin(v, lo, hi, suf):
+            b = QDoubleSpinBox()
+            b.setRange(lo, hi)
+            b.setDecimals(0)
+            b.setSuffix(suf)
+            b.setValue(v)
+            return b
+        rmax = dspin(cfg['rmax'], spacing, 1e6, " m")
+        form.addRow("Raio maximo:", rmax)
+        r0 = dspin(cfg['r0'] or spacing, 1.0, 1e6, " m")
+        r0.setToolTip("Raio do primeiro ponto do caracol (padrao = espacamento dos OBNs, "
+                      "%.0f m); o raio cresce phi = 1,618 a cada quarto de volta" % spacing)
+        form.addRow("r0 (caracol):", r0)
+        az = dspin(cfg['az0'], -360.0, 360.0, " graus")
+        az.setToolTip("Azimute do inicio do braco (a partir do norte, horario)")
+        form.addRow("Azimute inicial:", az)
+        ccw = QCheckBox("Girar no sentido anti-horario")
+        ccw.setChecked(bool(cfg['ccw']))
+        form.addRow("", ccw)
+        info = QLabel("")
+        info.setWordWrap(True)
+        form.addRow("", info)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
+        bb.button(QDialogButtonBox.Ok).setText("Selecionar")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        band = QgsRubberBand(self.map_canvas, QgsWkbTypes.LineGeometry)
+        band.setColor(QColor(200, 0, 160, 200))
+        band.setWidth(2)
+        dots = QgsRubberBand(self.map_canvas, QgsWkbTypes.PointGeometry)
+        dots.setColor(QColor(200, 0, 160, 220))
+        dots.setIcon(QgsRubberBand.ICON_X)
+        dots.setIconSize(9)
+        state = {}
+
+        def update(*_):
+            r0.setEnabled(kind.currentData() == 'caracol')
+            pts, curve = self.spiralPoints(kind.currentData(), nbox.value(), rmax.value(),
+                                           r0.value(), az.value(), ccw.isChecked())
+            band.reset(QgsWkbTypes.LineGeometry)
+            if curve:
+                band.setToGeometry(QgsGeometry.fromPolylineXY(
+                    [QgsPointXY(c.x() + dx, c.y() + dy) for dx, dy in curve]), None)
+            dots.reset(QgsWkbTypes.PointGeometry)
+            for dx, dy in pts:
+                dots.addPoint(QgsPointXY(c.x() + dx, c.y() + dy), False)
+            dots.updatePosition()
+            dots.update()
+            tol = 0.75 * spacing
+            used, taken, miss = set(), [], 0
+            for dx, dy in pts:
+                ks = tree.query_ball_point((c.x() + dx, c.y() + dy), tol)
+                ks = sorted(ks, key=lambda k: (X[k] - c.x() - dx) ** 2 + (Y[k] - c.y() - dy) ** 2)
+                k = next((k for k in ks if k not in used), None)
+                if k is None:
+                    miss += 1
+                    continue
+                used.add(k)
+                taken.append(int(fid_arr[k]))
+            state['fids'] = taken
+            if len(taken) >= 1:
+                self._setSelection(key, set(taken), 'area')
+                self._lineSel['spiral'] = "Espiral %s -- %d OBNs" % (kind.currentData(),
+                                                                      len(taken))
+                self._showLineInfo(lay, taken)
+            info.setText("<i>%d pontos teoricos -> %d OBNs (%d sem OBN a menos de %.0f m "
+                         "ou repetidos). Espacamento dos OBNs %.0f m.</i>"
+                         % (len(pts), len(taken), miss, tol, spacing))
+        for w in (nbox, rmax, r0, az):
+            w.valueChanged.connect(update)
+        kind.currentIndexChanged.connect(update)
+        ccw.toggled.connect(update)
+        update()
+        ok = dlg.exec_() == QDialog.Accepted
+        band.reset(QgsWkbTypes.LineGeometry)
+        dots.reset(QgsWkbTypes.PointGeometry)
+        self.map_canvas.scene().removeItem(band)
+        self.map_canvas.scene().removeItem(dots)
+        if not ok:
+            if prev_sel and prev_sel['key'] in self.layers:
+                self._setSelection(prev_sel['key'], prev_sel['fids'], prev_sel['mode'])
+                self._lineSel['spiral'] = prev_sel.get('spiral')
+            else:
+                self._clearLineSel()
+            return
+        self.noiseSettings['spiral'] = dict(kind=kind.currentData(), n=nbox.value(),
+                                            rmax=rmax.value(), r0=r0.value(),
+                                            az0=az.value(), ccw=ccw.isChecked())
+        self._lineSel['spiral'] = "Espiral %s (L%d, %d OBNs, raio %.1f km)" % (
+            kind.currentData(), int(feat['linha']), len(state.get('fids') or []),
+            rmax.value() / 1000.0)
+        self._showLineInfo(lay, list(self._lineSel['fids']))
+
     def _lineSelMenu(self):
         menu = QMenu(self)
         sel = self._lineSel
+        mode = self.tool_linesel.mode
         if sel is None:
-            a = menu.addAction("Clique num receptor para escolher a linha")
+            a = menu.addAction("Clique num receptor para escolher a linha" if mode == 'line'
+                               else "Arraste a area no mapa para selecionar os nodes")
             a.setEnabled(False)
         else:
-            a = menu.addAction("Linha %d (%d %s)" % (sel['line'], sel['n'], sel['rec']))
+            one = sel['mode'] == 'line' and len(sel['lines']) == 1
+            head = ("Linha %d (%d %s)" % (sel['line'], sel['n'], sel['rec']) if one else
+                    "%d %s em %d linha(s)" % (sel['n'], sel['rec'], len(sel['lines'])))
+            a = menu.addAction(head)
             a.setEnabled(False)
             menu.addSeparator()
-            menu.addAction("Plotar ruido (SeaView)...").triggered.connect(
-                lambda: self.plotNoise(data_file='; '.join(sel['files']), sel_key='',
-                                       fixed_line=sel['line']))
-            menu.addAction("Calcular VSGs (fontes virtuais na linha)...").triggered.connect(
-                lambda: self.computeVSG(data_file='; '.join(sel['all_files']),
-                                        fixed_line=sel['line']))
+            why = ("" if one else "  (so com selecao por linha)" if sel['mode'] != 'line'
+                   else "  (uma linha so)")
+            a = menu.addAction("Plotar ruido (SeaView)..." + why)
+            a.setEnabled(one)
+            a.triggered.connect(lambda: self.plotNoise(
+                data_file='; '.join(sel['files']), sel_key='', fixed_line=sel['line']))
+            a = menu.addAction("Calcular VSGs (fontes virtuais na linha)..." + why)
+            a.setEnabled(one)
+            a.triggered.connect(lambda: self.computeVSG(
+                data_file='; '.join(sel['all_files']), fixed_line=sel['line']))
+            a = menu.addAction("Supergather dos nodes selecionados (correlacao dos pares)...")
+            a.setEnabled(sel['n'] >= 2)
+            a.triggered.connect(self._selSupergather)
             menu.addSeparator()
             menu.addAction("Limpar selecao").triggered.connect(self._clearLineSel)
+        menu.addSeparator()
+        sub = menu.addMenu("Modo de selecao")
+        for m, label in SEL_MODES:
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(m == mode)
+            a.triggered.connect(lambda _=False, m=m: self.setSelMode(m))
         menu.exec_(QCursor.pos())
+
+    def _selSupergather(self):
+        """ The selected nodes -> a subarray of the SW Tomografia (folder of
+        the data layer, file TOMO/subarranjos.txt) -> Correlacao dos pares
+        e supergather. """
+        sel = self._lineSel
+        title = 'Supergather'
+        if sel is None:
+            return
+        folders = {os.path.dirname(q) for q in sel['all_files']}
+        if len(folders) != 1:
+            QMessageBox.warning(self, title, "Os arquivos do dado estao em mais de uma "
+                                "pasta: use SW Tomografia > Subarranjos.")
+            return
+        folder = folders.pop()
+        self.tomoSubarrays()
+        win = self._tomoWin
+        if win is None:
+            return
+        def same(d):
+            return os.path.abspath(d.strip() or '.') == os.path.abspath(folder)
+
+        def open_for_folder():
+            """ TOMO/subarranjos.txt of this folder (a file there made for
+            another folder is left alone: subarranjos_<folder>.txt). """
+            os.makedirs(tomo.tomoDir(folder), exist_ok=True)
+            for nm in ('subarranjos.txt',
+                       'subarranjos_%s.txt' % os.path.basename(os.path.normpath(folder))):
+                f = os.path.join(tomo.tomoDir(folder), nm)
+                if os.path.isfile(f):
+                    win.openFile(f)
+                    if same(win.folder.text()):
+                        return True
+                else:
+                    win.subs, win.file, win.cur = [], f, -1
+                    win.folder.setText(folder)
+                    win.readFolder(quiet=True)
+                    win._fillCombo(-1)
+                    return True
+            return False
+        if not same(win.folder.text()) or not win.file:
+            if win.dirty and QMessageBox.question(
+                    self, title, "Os subarranjos abertos (%s) foram alterados. Salvar antes?"
+                    % (win.file or win.folder.text())) == QMessageBox.Yes and not win.save():
+                return
+            if not open_for_folder():
+                QMessageBox.warning(self, title, "Nao foi possivel abrir os subarranjos de %s."
+                                    % folder)
+                return
+        keys = [k for k in sel['nodes'] if k in win.nodes]
+        if len(keys) < 2:
+            QMessageBox.warning(self, title, "Os nodes selecionados nao estao na pasta %s "
+                                "(%d achados)." % (folder, len(keys)))
+            return
+        if sel['mode'] == 'line':
+            base = 'L' + '_'.join(str(n) for n in sel['lines'][:4]) + \
+                ('_mais' if len(sel['lines']) > 4 else '')
+        else:
+            base = {'rect': 'Ret', 'circle': 'Circ', 'spiral': 'Esp'}.get(
+                self.tool_linesel.mode, 'Sel')
+        names = {s_['name'] for s_ in win.subs}
+        name, k = base, 2
+        if sel['mode'] != 'line' or name in names:
+            name = "%s%d" % (base, 1) if sel['mode'] != 'line' else name
+            while name in names:
+                name = "%s%d" % (base, k) if sel['mode'] != 'line' else "%s_%d" % (base, k)
+                k += 1
+        name, ok = QInputDialog.getText(self, title, "Nome do subarranjo (%d nodes, %d "
+                                        "linha(s)):" % (len(keys), len(sel['lines'])),
+                                        QLineEdit.Normal, name)
+        if not ok or not name.strip():
+            return
+        win.subs.append(dict(name=name.strip(),
+                             color=tomo.SUB_COLORS[len(win.subs) % len(tomo.SUB_COLORS)],
+                             keys=sorted(keys)))
+        win._setDirty()
+        win._fillCombo(len(win.subs) - 1)
+        if not win.save():
+            return
+        tomo_gui.XcorrDialog(self, win.file, win.cur).exec_()
 
     # -------------------------------------- Plotar dado: nodes on the map
     def startDataSelect(self, key):
@@ -6349,6 +6800,7 @@ class MainWindow(QMainWindow):
         ordered by virtual source, then receiver line/number). """
         title = 'VSGs por interferometria'
         cfg = self.noiseSettings
+        self._vsgShowComputed()             # lines already computed, on the map
         dlg = QDialog(self)
         dlg.setWindowTitle("VSGs por interferometria (correlacao cruzada)" +
                            ("" if fixed_line is None else " -- linha %d" % fixed_line))
@@ -6708,6 +7160,7 @@ class MainWindow(QMainWindow):
         if not written:
             QMessageBox.warning(self, title, "Nenhum VSG calculado.")
             return
+        self._vsgShowComputed()             # the new line joins the map at once
         msg = ("%d fonte(s) virtual(is), %d arquivo(s) em:\n%s\n\n"
                "Banda %.3f-%.3f Hz, atraso maximo %.1f s%s.\n"
                "Cabecalhos: ffid/source = receptor da fonte virtual, sou_line = "
@@ -6732,6 +7185,72 @@ class MainWindow(QMainWindow):
             self._plotVSG(choose)
         finally:
             self._syncToolChecks()
+
+    def _vsgRootDefault(self):
+        """ Directory of VSGs used by the VSG buttons (as Plotar VSG). """
+        base = self._noiseDir()
+        if base is None:
+            return None
+        cfg = self.noiseSettings
+        roots = [r for r in self._vsgRoots() if vsg_plot.vsgSets(r)]
+        default = roots[0] if roots else os.path.join(base, VSG_DIR)
+        return cfg.get('vsg_root_chosen') \
+            if os.path.isdir(cfg.get('vsg_root_chosen') or '') else default
+
+    def _vsgLoadIndex(self, root, title, quiet=False):
+        """ VSG sets of `root` -> index (cached) + layer of the virtual
+        sources on the map; None (with a message unless quiet) if none. """
+        def warn(msg):
+            if not quiet:
+                QMessageBox.warning(self, title, msg)
+        if glob.glob(os.path.join(root, 'VSG_L*.cseis')):        # one set
+            sets = [vs for vs in vsg_plot.vsgSets(os.path.dirname(root))
+                    if os.path.abspath(vs['dir']) == os.path.abspath(root)]
+        else:
+            sets = vsg_plot.vsgSets(root)
+        if not sets:
+            warn( "Nenhum VSG em %s: calcule antes com o "
+                                "botao VSG (ou escolha outro diretorio com o botao "
+                                "direito no icone)." % root)
+            return
+        chosen, dup = vsg_plot.mergeSets(sets, root)
+        if dup:
+            self.statusbar.showMessage("Linhas repetidas (vale o conjunto mais recente): "
+                                       + "; ".join("L%s: %s (fora: %s)" % d for d in dup[:4]),
+                                       15000)
+        index = self._vsgIndex
+        if index is None or os.path.abspath(index.dir) != os.path.abspath(root) \
+                or getattr(index, '_files', None) != chosen['files']:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                index = vsg_plot.VSGIndex(chosen)
+                index._files = list(chosen['files'])
+            except (OSError, ValueError) as e:
+                warn( "Nao foi possivel ler os VSGs:\n%s" % e)
+                return
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not index.sources:
+                warn( "Nenhuma fonte virtual em %s." % root)
+                return
+            if self._vsgWin is not None:
+                try:
+                    self._vsgWin.setIndex(index)
+                except RuntimeError:               # window already deleted
+                    self._vsgWin = None
+        self._vsgIndex = index
+        self._vsgSourcesLayer(index)
+        return index
+
+    def _vsgShowComputed(self):
+        """ Toolbar VSG (green): the virtual sources already computed go to
+        the map at once, as in Plotar VSG (no tool, no message). """
+        root = self._vsgRootDefault()
+        if root and os.path.isdir(root):
+            try:
+                self._vsgLoadIndex(root, 'VSG', quiet=True)
+            except Exception:
+                pass
 
     def _plotVSG(self, choose=False):
         """ Toolbar Plotar VSG: the lines of virtual sources of the VSG
@@ -6788,43 +7307,9 @@ class MainWindow(QMainWindow):
             # a folder typed/picked here stays; back to the default = automatic
             cfg['vsg_root_chosen'] = '' if os.path.abspath(root) == os.path.abspath(default) else root
             self.setVSGPlotMode(mode_combo.currentData())
-        if glob.glob(os.path.join(root, 'VSG_L*.cseis')):        # one set
-            sets = [vs for vs in vsg_plot.vsgSets(os.path.dirname(root))
-                    if os.path.abspath(vs['dir']) == os.path.abspath(root)]
-        else:
-            sets = vsg_plot.vsgSets(root)
-        if not sets:
-            QMessageBox.warning(self, title, "Nenhum VSG em %s: calcule antes com o "
-                                "botao VSG (ou escolha outro diretorio com o botao "
-                                "direito no icone)." % root)
+        index = self._vsgLoadIndex(root, title)
+        if index is None:
             return
-        chosen, dup = vsg_plot.mergeSets(sets, root)
-        if dup:
-            self.statusbar.showMessage("Linhas repetidas (vale o conjunto mais recente): "
-                                       + "; ".join("L%s: %s (fora: %s)" % d for d in dup[:4]),
-                                       15000)
-        index = self._vsgIndex
-        if index is None or os.path.abspath(index.dir) != os.path.abspath(root) \
-                or getattr(index, '_files', None) != chosen['files']:
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                index = vsg_plot.VSGIndex(chosen)
-                index._files = list(chosen['files'])
-            except (OSError, ValueError) as e:
-                QMessageBox.warning(self, title, "Nao foi possivel ler os VSGs:\n%s" % e)
-                return
-            finally:
-                QApplication.restoreOverrideCursor()
-            if not index.sources:
-                QMessageBox.warning(self, title, "Nenhuma fonte virtual em %s." % root)
-                return
-            if self._vsgWin is not None:
-                try:
-                    self._vsgWin.setIndex(index)
-                except RuntimeError:               # window already deleted
-                    self._vsgWin = None
-        self._vsgIndex = index
-        self._vsgSourcesLayer(index)
         if self.map_canvas.mapTool() is not self.tool_vsgpick:
             self._prevMapTool = self.map_canvas.mapTool()
         self.map_canvas.setMapTool(self.tool_vsgpick)
@@ -7080,11 +7565,52 @@ class MainWindow(QMainWindow):
         i, d = index.nearest(point.x(), point.y())
         tol = max(10 * self.map_canvas.mapUnitsPerPixel(), 0.5 * index.spacing)
         if d > tol:
+            ln = self._lineAtPoint(point)
+            if ln is not None and ln not in {s_['line'] for s_ in index.sources}:
+                self._mapToast("Linha %d ainda sem VSGs calculados<br><span style="
+                               "'font-size:9pt'>Calcule com o botao VSG (verde) ou, "
+                               "com a seta, botao direito &gt; Calcular VSGs</span>" % ln)
+                return
             self.statusbar.showMessage(
                 "Nenhuma fonte virtual perto do clique (a mais proxima: L%d R%d a %.0f m)"
                 % (index.sources[i]['line'], index.sources[i]['obn'], d), 8000)
             return
         self._vsgShow(i)
+
+    def _lineAtPoint(self, point):
+        """ Line of the receiver clicked: a Load Data node or an OBN/PRM
+        receiver within 10 pixels; None if none. """
+        hit = self._nearestDataNode(point)
+        if hit is not None:
+            return hit[1]
+        tol = 10 * self.map_canvas.mapUnitsPerPixel()
+        ids, dist, _z = self._nearestReceivers(np.array([point.x()]), np.array([point.y()]))
+        if ids[0] and dist[0] <= tol:
+            try:
+                return int(noise.lineObn([ids[0]])[0][0])
+            except Exception:
+                return None
+        return None
+
+    def _mapToast(self, html, ms=3500):
+        """ Brief message in the middle-top of the map; disappears alone. """
+        lab = getattr(self, '_toast', None)
+        if lab is None:
+            lab = self._toast = QLabel(self.map_canvas)
+            lab.setTextFormat(Qt.RichText)
+            lab.setAlignment(Qt.AlignCenter)
+            lab.setStyleSheet(
+                "QLabel { background: rgba(40,40,40,215); color: white; "
+                "border-radius: 6px; padding: 8px 14px; font-size: 11pt; }")
+            self._toastTimer = QTimer(self)
+            self._toastTimer.setSingleShot(True)
+            self._toastTimer.timeout.connect(lab.hide)
+        lab.setText(html)
+        lab.adjustSize()
+        lab.move(max((self.map_canvas.width() - lab.width()) // 2, 0), 18)
+        lab.show()
+        lab.raise_()
+        self._toastTimer.start(ms)
 
     def _vsgClosed(self, *_):
         # the VSG tool stays on: the next click picks another reference
@@ -7172,7 +7698,8 @@ class MainWindow(QMainWindow):
         goes into its dynDefs entry (bathy source, zrange, ...); `style`
         overrides the default style of a brand-new layer. """
         if prev is None and key in self.layers:      # replacing it here
-            prev = (self.styles.get(key), self.layerOrder.index(key),
+            prev = (self.styles.get(key),
+                    self.layerOrder.index(key) if key in self.layerOrder else None,
                     self._isVisible(key))
             self._unloadLayer(key)
         old_style, pos, visible = prev or (None, None, True)
@@ -7592,6 +8119,14 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def zoomExtent(self):
         self.map_canvas.zoomToFullExtent()
+        self.map_canvas.refresh()
+
+    def _fullZoomSoon(self):
+        """ After loading/importing layers: Full Zoom + refresh now and
+        again once the event loop runs (dialogs, canvas resize). """
+        self.refreshCanvas()
+        self.zoomExtent()
+        QTimer.singleShot(150, self.zoomExtent)
 
     def zoomOut(self):
         self.map_canvas.zoomOut()
@@ -7602,6 +8137,8 @@ class MainWindow(QMainWindow):
             self.connectModeMenu.exec_(self.toolbar.mapToGlobal(pos))
         elif act is self.actionReceivers:
             self.receiversMenu.exec_(self.toolbar.mapToGlobal(pos))
+        elif act is self.actionLineSel:
+            self.selModeMenu.exec_(self.toolbar.mapToGlobal(pos))
         elif act is self.actionPlotVSG:
             self.vsgModeMenu.exec_(self.toolbar.mapToGlobal(pos))
 
