@@ -21,13 +21,13 @@ from PyQt5.QtWidgets import (QMainWindow, QAction, QActionGroup, QMenu,
                              QProgressDialog, QApplication, QSpinBox,
                              QWidget, QSizePolicy)
 from PyQt5.QtGui import (QIcon, QColor, QPixmap, QPainter, QPen, QFontMetrics,
-                         QLinearGradient, QFont, QPainterPath, QBrush)
+                         QLinearGradient, QFont, QPainterPath, QBrush, QCursor)
 from PyQt5.QtCore import (Qt, QUrl, QUrlQuery, QVariant, QSize, QPoint,
                           QRectF, QPointF, QEvent, QTimer, QProcess)
 from qgis.gui import (QgsMapCanvas, QgsMapToolZoom, QgsMapToolPan,
                       QgsMapToolEmitPoint,
                       QgsProjectionSelectionDialog)
-from qgis.core import (QgsProject, QgsVectorLayer,
+from qgis.core import (QgsProject, QgsVectorLayer, QgsFeatureRequest,
                        QgsMarkerSymbol, QgsSingleSymbolRenderer,
                        QgsCoordinateReferenceSystem, QgsField, QgsFeature,
                        QgsGeometry, QgsPointXY, QgsSymbolLayerUtils, QgsRectangle,
@@ -203,9 +203,12 @@ NOISE_DEFAULTS = dict(kind='drilling', x=None, y=None, depth=10.0, f0=8.0,
                       hv_file='', hv_params=None,
                       vsg_masters='line', vsg_line=None, vsg_step=1,
                       vsg_rcv='line', vsg_radius=5000.0, vsg_sym=False,
-                      vsg_maxlag=None,
+                      vsg_maxlag=None, vsg_plot_mode='window', vsg_root_chosen='',
+                      vsg_root_last='', tomo={}, data_dirs=[], data_dir_pick='',
+                      lines_dir_obn='', lines_dir_prm='',
                       **{'ms_' + k: v for k, v in noise.MICRO_DEFAULTS.items()})
-# Modelagem de Ruido > VSGs por interferometria: NOISE/VSG/<file>/
+# Modelagem de Ruido > VSGs por interferometria: <data>/VSG/<file>/ (beside the
+# recorded data: DATA/VSG; modeled noise: NOISE/VSG)
 VSG_DIR = 'VSG'
 VSG_MICRO_C = 500.0       # default VSG velocity for microseism [m/s]
 VSG_MAX_FILE = 2e9          # bytes: one .cseis per line of virtual sources
@@ -234,7 +237,7 @@ DATA_KINDS = {'obn': dict(sub='OBN', name='OBN',
                           filter="Dado PRM (*.cseis *.h5 *.hdf5);;"
                                  "SeaSeis em registros (*.cseis);;"
                                  "So HDF5 (*.h5 *.hdf5);;Todos os arquivos (*)")}
-DATA_SKIP = ('WORK', 'BRUTO', 'TOMO')
+DATA_SKIP = ('WORK', 'BRUTO', 'TOMO', 'VSG')
 DATA_RMS_FACTOR = 10   # Load Data PRM: warn about receivers this much louder/weaker
 DATA_NEAR_M = 50.0     # a trace and a layer receiver closer than this = same
 # Beamforming do ruido: rasters in NOISE/BeamForming
@@ -307,6 +310,8 @@ DATA/PRM/
   LINHAS/   um .cseis continuo por cabo, so receptores vivos, + .json
             (feito pelo Load Data ao abrir o arquivo de BRUTO)
   TOMO/     subarranjos e correlacoes da SW Tomografia
+  VSG/      VSGs calculados dos arquivos de LINHAS (botao VSG), um conjunto
+            por arquivo; o Plotar VSG le todos daqui
 </pre>
 <ol>
 <li>Salve o export em <code>BRUTO/</code>.</li>
@@ -354,7 +359,25 @@ com o branqueamento).</li>
 receptor (as pastas <code>WORK</code> dentro delas sao ignoradas). O botao
 <b>D</b> azul da barra abre o mesmo menu.</p>
 <ul>
-<li><b>Load Data &gt; Carregar dado OBN</b> (Ctrl+D) -- um <code>.cseis</code>
+<li><b>Load Data &gt; Carregar pasta de linhas OBN / PRM</b> (Ctrl+D /
+Ctrl+Shift+D) -- o uso normal: escolha a pasta <code>DATA/LINHAS</code>; todas
+as linhas dela entram numa <b>camada so</b>, lendo so os cabecalhos, com
+<i>id, linha, node, x, y, lamina_dagua, arquivo, traco, inicio</i> (lamina das
+camadas OBN/PRM receivers quando o arquivo nao tem). O relatorio da duracao,
+amostragem e alinhamento de cada arquivo. A pasta passa a ser a pasta de dados
+do <b>Plotar ruido</b>, do <b>VSG</b> e da <b>SW Tomografia</b>, onde se
+escolhe a linha (botao direito na camada &gt; plotar tambem abre o Plotar dado
+com todas as linhas). Uma pasta de exports em registros (fora de LINHAS) e
+juntada antes, como no item abaixo.</li>
+<li><b>Seta</b> (Selecionar linha, Ctrl+7) -- com o dado carregado, um clique
+num receptor seleciona a linha dele (amarelo; clicar noutra linha troca) e
+mostra no canto inferior direito do mapa a linha, o numero de nodes,
+comprimento, azimute, espacamento, lamina d'agua e duracao do arquivo; o
+<b>botao direito</b> abre
+<i>Plotar ruido</i> e <i>Calcular VSGs</i> dessa linha, so com os parametros
+(pasta e linha ja definidas). Clique fora limpa a selecao; Pan solta a
+ferramenta.</li>
+<li><b>Load Data &gt; Carregar arquivo(s) OBN</b> -- um <code>.cseis</code>
 de <code>DATA/OBN</code> (ex.: <code>DATA/OBN/L1281.cseis</code>), um traco
 por receptor, que pode ser de longa duracao: so os cabecalhos sao lidos (as
 amostras ficam no disco). Camada <i>Dado OBN</i> (quadrados azuis).
@@ -574,6 +597,11 @@ receptores, nao um tiro impulsivo; a assimetria causal/nao causal informa a
 direcao das fontes efetivas. Dispersao dos VSGs: D(&omega;, c) por
 phase-shift stacking (eq. 17).</p>
 <ul>
+<li><b>Dados gravados</b>: escolha so a <b>Pasta</b> (ex.: <code>DATA/LINHAS</code>);
+entram todas as linhas dela (so os cabecalhos sao lidos) e a <b>Linha</b> abaixo
+escolhe qual -- no calculo so os tracos usados sao lidos do disco, e o conjunto
+leva o nome dos arquivos usados (ex.: <code>DATA/VSG/L1281</code>). Arquivo sem
+<code>.json</code> conta como dado gravado (velocidade "do arquivo" = 500 m/s).</li>
 <li><b>Fontes virtuais</b>: os receptores de uma linha ou de todas, um a cada
 N (N = 1: todos).</li>
 <li><b>Receptores do VSG</b>: os da mesma linha (offset com sinal: negativo
@@ -582,14 +610,18 @@ cabecalho <code>azim</code> da o azimute fonte virtual -&gt; receptor).</li>
 <li><b>Banda, janela, branqueamento</b>: como na Direcao do ruido. A
 <b>velocidade</b> deve ser a da onda mais lenta que se quer ver (ex.:
 Scholte), pois define o atraso maximo automatico = maior distancia/c +
-0,5 s. <b>Simetrizar</b>: media dos lados causal e nao causal (so atrasos
+0,5 s; "do arquivo" = 500 m/s para microssismo e dado gravado (Scholte),
+senao a velocidade do arquivo. <b>Simetrizar</b>: media dos lados causal e nao causal (so atrasos
 &tau; &gt;= 0), util com ruido pouco direcional.</li>
 </ul>
 <p>Os espectros de cada receptor sao calculados uma vez so e reaproveitados
 em todos os pares. Antes de calcular, o dialogo mostra o numero de fontes
 virtuais, de tracos e o tamanho (todas as linhas com raio grande pode
 chegar a dezenas de GB: use uma fonte a cada N). Saida:
-<code>NOISE/VSG/&lt;arquivo de ruido&gt;/VSG_L&lt;linha&gt;.cseis</code> (um
+<code>VSG/&lt;arquivo de ruido&gt;/VSG_L&lt;linha&gt;.cseis</code>, com a pasta VSG
+<b>ao lado do dado</b> (dado PRM de <code>DATA/LINHAS</code> -&gt; <code>DATA/VSG</code>;
+OBN de <code>OBN/DATA</code> -&gt; <code>OBN/DATA/VSG</code>; ruido modelado -&gt;
+<code>NOISE/VSG</code>) (um
 arquivo por linha de fontes virtuais; <code>_sim</code> se simetrizado) e
 <code>vsg_params.json</code> com os parametros. Cabecalhos:
 <code>vsg</code> = id do receptor de referencia A (4 primeiros digitos =
@@ -601,23 +633,22 @@ SeaView), <code>ffid</code>/<code>source</code> = receptor da fonte virtual,
 primeiro sample (ms, negativo).</p>
 <h4>Plotar VSG e dispersao D(f, c)</h4>
 <p><b>Botao VSG com estrela</b> (Ctrl+Shift+G) ou <b>Modelagem de Ruido &gt;
-Plotar VSG</b>. Escolha a pasta de VSGs ja calculados (NOISE/VSG/&lt;arquivo
-de ruido&gt;; se houver uma so, vai direto): as fontes virtuais aparecem no
-mapa (estrelas verdes) e o cursor vira uma cruz. Dois modos, na setinha
-ao lado do icone (ou botao direito nele; tambem na escolha da pasta):
-<b>Janela do SEISPAS</b> (padrao, descrita abaixo) ou <b>SeaView direto</b> --
-cada clique na referencia grava aquele VSG em NOISE/PLOT
-(<code>&lt;conjunto&gt;_VSG_L&lt;linha&gt;_R&lt;receptor&gt;.cseis</code>, com todos
-os cabecalhos) e abre no SeaView, sem a janela. <b>Clique no receptor de
+Plotar VSG</b>. Aparecem no mapa <b>todos os OBNs</b> (fontes virtuais,
+estrelas verdes) de todas as linhas do diretorio (padrao <code>DATA/VSG</code>,
+ou o ultimo usado: junta todos os conjuntos, uma linha por arquivo de ruido;
+linha repetida vem do conjunto mais recente). <b>Clique o OBN de
+referencia</b>: a linha e a dele; cada clique plota outro VSG. <b>Botao
+direito no icone</b> (ou a setinha): <i>Escolher diretorio de VSGs (e
+modo)</i> -- outro diretorio ou um conjunto so -- e o modo: <b>Janela do
+SEISPAS</b> (padrao, descrita abaixo) ou <b>SeaView direto</b> (cada
+referencia clicada grava aquele VSG em NOISE/PLOT,
+<code>&lt;conjunto&gt;_VSG_L&lt;linha&gt;_R&lt;receptor&gt;.cseis</code>, e abre no
+SeaView). <b>Clique no receptor de
 referencia A</b>: abre a janela com o seu VSG, &Ccirc;<sub>AB</sub>(&tau;)
 para os receptores B (eixo x = offset, &tau; para baixo). <b>VSG</b>: padrao
 so o lado <b>causal</b> (&tau; &gt;= 0); opcoes nao causal (invertido no
 tempo), media dos dois lados ou completo (-&tau; a +&tau;). No mapa aparecem
-a fonte virtual (estrela amarela) e os receptores do VSG (magenta). Com a
-feicao <i>Linha(s) do microssismo</i> no mapa, basta clicar em qualquer
-ponto da linha laranja: a fonte virtual e o receptor dessa linha mais
-proximo do clique (se a linha nao tiver VSG no conjunto, a barra de status
-avisa). Cada novo clique troca o VSG; as setas e a
+a fonte virtual (estrela amarela) e os receptores do VSG (magenta). Cada novo clique troca o VSG; as setas e a
 lista da janela tambem. Volte ao Pan para sair do modo de clique.</p>
 <ul>
 <li><b>Exibicao</b>: densidade ou wiggle, normalizado por traco, clip em
@@ -1167,6 +1198,7 @@ class MainWindow(QMainWindow):
         self.bathySettings = {s: dict(BATHY_DEFAULTS) for s in BATHY_SOURCES}
         self._pendingStyle = {}
         self.noiseSettings = dict(NOISE_DEFAULTS)   # persisted
+        self.noiseSettings['tomo'] = {}             # own dict (SW Tomografia)
         self._prevMapTool = None
         self._gpkgCounter = 0
 
@@ -1339,12 +1371,23 @@ class MainWindow(QMainWindow):
 
         # Load Data: recorded data of <Work Directory>/DATA/OBN and DATA/PRM
         dataMenu = self.dataMenu = menubar.addMenu('Load Data')
-        self._addMenuAction(dataMenu, 'Carregar dado OBN (.cseis ou .h5 de DATA/OBN)...',
-            lambda _=False: self.loadData('obn'), shortcut='Ctrl+D',
+        self._addMenuAction(dataMenu, 'Carregar pasta de linhas OBN (LINHAS)...',
+            lambda _=False: self.loadLinesFolder('obn'), shortcut='Ctrl+D',
+            tip='Todas as linhas .cseis de uma pasta (DATA/LINHAS): uma camada com '
+                'node, linha, x, y e lamina d agua (so os cabecalhos); os dialogos '
+                'de ruido e VSG abrem nesta pasta')
+        self._addMenuAction(dataMenu, 'Carregar pasta de linhas PRM (LINHAS)...',
+            lambda _=False: self.loadLinesFolder('prm'), shortcut='Ctrl+Shift+D',
+            tip='Todos os cabos .cseis de uma pasta (DATA/LINHAS; exports em '
+                'registros sao juntados antes): uma camada com node, linha, x, y e '
+                'lamina d agua')
+        dataMenu.addSeparator()
+        self._addMenuAction(dataMenu, 'Carregar arquivo(s) OBN (.cseis ou .h5)...',
+            lambda _=False: self.loadData('obn'),
             tip='Dado gravado de OBN (.cseis por linha, pode ser longo): checa '
                 'se os tracos comecam no mesmo tempo e mostra os receptores no mapa')
-        self._addMenuAction(dataMenu, 'Carregar dado PRM (.h5 de DATA/PRM)...',
-            lambda _=False: self.loadData('prm'), shortcut='Ctrl+Shift+D',
+        self._addMenuAction(dataMenu, 'Converter/carregar arquivo(s) PRM (BRUTO, .h5)...',
+            lambda _=False: self.loadData('prm'),
             tip='Gravacao do PRM em HDF5 (registros de cada receptor): junta '
                 'os registros num .cseis, checa o tempo e mostra os receptores '
                 'no mapa')
@@ -1418,7 +1461,7 @@ class MainWindow(QMainWindow):
             self.computeNoiseBeamforming)
         noiseMenu.addSeparator()
         self._addMenuAction(noiseMenu,
-            'VSGs por interferometria (NOISE/VSG)...',
+            'VSGs por interferometria (DATA/VSG)...',
             lambda _=False: self.computeVSG(),
             tip='Virtual source gathers: correlacao de cada receptor (fonte '
                 'virtual) com os outros, em .cseis para o SeaView')
@@ -1499,6 +1542,18 @@ class MainWindow(QMainWindow):
         self.tool_vsgpick = QgsMapToolEmitPoint(self.map_canvas)
         self.tool_vsgpick.setCursor(Qt.CrossCursor)
         self.tool_vsgpick.canvasClicked.connect(self._vsgPicked)
+        # Selecionar linha (arrow): left click = the line of a data node,
+        # right click = menu Plotar ruido / VSG of that line
+        self.tool_linesel = QgsMapToolEmitPoint(self.map_canvas)
+        self.tool_linesel.setCursor(Qt.ArrowCursor)
+        self.tool_linesel.canvasClicked.connect(self._lineSelClicked)
+        self._lineSel = None            # dict(key, line, files, all_files, n, rec)
+        self.lineInfo = QLabel(self.map_canvas)    # box with the selected line (bottom-right)
+        self.lineInfo.setTextFormat(Qt.RichText)
+        self.lineInfo.setStyleSheet(
+            "QLabel { background: rgba(255,255,255,225); border: 1px solid #b0b0b0;"
+            " border-radius: 4px; padding: 6px 9px; color: #18232d; }")
+        self.lineInfo.hide()
         # LAYER ORDER > Selecionar nodes: nodes of a data layer to plot
         self.tool_datasel = RectSelectTool(self.map_canvas)
         self.tool_datasel.setCursor(Qt.CrossCursor)
@@ -1527,6 +1582,16 @@ class MainWindow(QMainWindow):
             "info.png", 'Info', "Ctrl+5",
             'Info mode -- click a point to see its attributes',
             tool=self.tool_info)
+        self.actionLineSel = QAction(self._arrowIcon('#202020'), 'Selecionar linha', self)
+        self.actionLineSel.setShortcut('Ctrl+7')
+        self.actionLineSel.setCheckable(True)
+        self.actionLineSel.setStatusTip(
+            'Selecionar linha: clique num receptor do dado carregado (Load Data) '
+            'escolhe a linha dele; botao direito abre Plotar ruido / VSG dessa linha')
+        self.toolGroup.addAction(self.actionLineSel)
+        self.actionLineSel.triggered.connect(
+            lambda: self.map_canvas.setMapTool(self.tool_linesel))
+        self.toolbar.addAction(self.actionLineSel)
         self.connect_action = self._addToolAction(
             "distance.png", 'Connect', "Ctrl+6", '', tool=self.tool_connect)
         # Connect mode (as in nodesqc): distance/azimuth or polygon area,
@@ -1573,8 +1638,8 @@ class MainWindow(QMainWindow):
         self.actionData = QAction(self._letterIcon('D', '#0050c8'),
                                   'Load Data', self)
         self.actionData.setStatusTip(
-            'Load Data: dado gravado de OBN (DATA/OBN) ou PRM (DATA/PRM) -- checa '
-            'o alinhamento do tempo dos tracos e mostra os receptores no mapa')
+            'Load Data: pasta de linhas (DATA/LINHAS) de OBN ou PRM -- uma camada '
+            'com node, linha, x, y e lamina d agua; ou arquivos (BRUTO, .h5)')
         self.actionData.setMenu(self.dataMenu)
         self.toolbar.addAction(self.actionData)
         self.toolbar.widgetForAction(self.actionData).setPopupMode(
@@ -1600,7 +1665,7 @@ class MainWindow(QMainWindow):
         self.actionVSG.setShortcut('Ctrl+G')
         self.actionVSG.setStatusTip(
             'VSGs (fonte virtual em cada receptor) por correlacao cruzada do '
-            'ruido -> NOISE/VSG')
+            'ruido -> VSG ao lado do dado (DATA/VSG; ruido modelado: NOISE/VSG)')
         self.actionVSG.triggered.connect(lambda: self.computeVSG())
         self.toolbar.addAction(self.actionVSG)
         self.actionPlotVSG = QAction(self._vsgPlotIcon(),
@@ -1609,11 +1674,19 @@ class MainWindow(QMainWindow):
         self.actionPlotVSG.setStatusTip(
             'Plotar um VSG ja calculado: clique no mapa o receptor de '
             'referencia (fonte virtual); opcional a imagem de dispersao D(f, c)')
+        # a map tool like Pan/Zoom: stays pressed (and the click stays on
+        # "choose the reference") until another tool is chosen
+        self.actionPlotVSG.setCheckable(True)
+        self.toolGroup.addAction(self.actionPlotVSG)
         self.actionPlotVSG.triggered.connect(lambda: self.plotVSG())
         self.toolbar.addAction(self.actionPlotVSG)
+        self.map_canvas.mapToolSet.connect(lambda *_: self._syncToolChecks())
         # how a clicked VSG is shown: SEISPAS window (VSG + D(f, c)) or
         # straight to SeaView -- little arrow next to the icon / right click
         self.vsgModeMenu = QMenu(self)
+        a = self.vsgModeMenu.addAction('Escolher diretorio de VSGs (e modo)...')
+        a.triggered.connect(lambda _=False: self.plotVSG(choose=True))
+        self.vsgModeMenu.addSeparator()
         vgroup = QActionGroup(self.vsgModeMenu)
         self.vsgModeActs = {}
         for mode, label in (('window', 'Janela do SEISPAS (VSG + dispersao D(f, c))'),
@@ -1714,6 +1787,27 @@ class MainWindow(QMainWindow):
         p.setFont(font)
         p.setPen(QColor(color))
         p.drawText(pm.rect(), Qt.AlignCenter, letter)
+        p.end()
+        return QIcon(pm)
+
+    @staticmethod
+    def _arrowIcon(color):
+        """Toolbar icon: a selection arrow (mouse pointer)."""
+        n = TOOLBAR_ICON_SIZE
+        pm = QPixmap(n, n)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        pts = [(0.25, 0.08), (0.25, 0.80), (0.42, 0.64), (0.55, 0.92),
+               (0.66, 0.87), (0.53, 0.60), (0.76, 0.60)]
+        path = QPainterPath()
+        path.moveTo(QPointF(pts[0][0] * n, pts[0][1] * n))
+        for a, b in pts[1:]:
+            path.lineTo(QPointF(a * n, b * n))
+        path.closeSubpath()
+        p.setPen(QPen(QColor('#ffffff'), max(1.0, n / 24.0)))
+        p.setBrush(QBrush(QColor(color)))
+        p.drawPath(path)
         p.end()
         return QIcon(pm)
 
@@ -2771,6 +2865,41 @@ class MainWindow(QMainWindow):
             return None
         return d
 
+    def _vsgRootFor(self, path):
+        """ Folder of the VSG sets of a noise file: VSG beside the recorded
+        data it came from (DATA/LINHAS/x.cseis -> DATA/VSG, OBN/DATA/x.cseis
+        -> OBN/DATA/VSG); modeled noise (under a NOISE folder, of this
+        project or another: OBN/NOISE/MICROSSISMO/x -> OBN/NOISE/VSG) -> that
+        NOISE/VSG. """
+        noise_dir = os.path.abspath(os.path.join(
+            self.output_dir or self.input_dir or APP_DIR, NOISE_DIR))
+        if not path:
+            return os.path.join(noise_dir, VSG_DIR)
+        path = (self._noisePaths(path) or [path])[0]     # several files: the first
+        d = os.path.dirname(os.path.abspath(path))
+        up = d                       # modeled noise of any project: <its NOISE>/VSG
+        while os.path.dirname(up) != up:
+            if os.path.basename(up).upper() == NOISE_DIR.upper():
+                return os.path.join(up, VSG_DIR)
+            up = os.path.dirname(up)
+        if os.path.basename(d).upper() in (noise.LINES_DIR, noise.RAW_DIR):
+            d = os.path.dirname(d)
+        return os.path.join(d, VSG_DIR)
+
+    def _vsgRoots(self):
+        """ Every folder that may hold VSG sets: the last used / computed,
+        DATA (PRM, OBN) /VSG and NOISE/VSG -- existing ones, no repeats. """
+        cfg = self.noiseSettings
+        noise_root = os.path.join(self.output_dir or self.input_dir or APP_DIR,
+                                  NOISE_DIR, VSG_DIR)
+        cand = [cfg.get('vsg_root_last'), os.path.join(self._dataDir('prm'), VSG_DIR),
+                os.path.join(self._dataDir('obn'), VSG_DIR), noise_root]
+        out = []
+        for c in cand:
+            if c and os.path.isdir(c) and os.path.abspath(c) not in out:
+                out.append(os.path.abspath(c))
+        return out
+
     @staticmethod
     def _noisePaths(text):
         """File names of the noise file field (several separated by ';')."""
@@ -2793,6 +2922,7 @@ class MainWindow(QMainWindow):
         if not paths:
             return False
         edit.setText('; '.join(paths))
+        edit.editingFinished.emit()      # the file list of _noiseFileChooser follows
         return True
 
     def _noiseCatalog(self):
@@ -2844,7 +2974,9 @@ class MainWindow(QMainWindow):
         txt = os.path.basename(path)
         if path.lower().endswith('.cseis'):
             try:
-                tr, fs, _ = noise.readCseis(path, mmap=True)
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    tr, fs, _ = noise.readCseis(path, mmap=True, headers=False)
                 txt += ": %d tracos, %.0f s a %g Hz" % (
                     tr.shape[0], tr.shape[1] / fs, fs)
             except Exception:
@@ -2938,10 +3070,11 @@ class MainWindow(QMainWindow):
         side = os.path.splitext(path)[0] + '.json'
         out = dict(noise=[p for p in (path, side) if os.path.exists(p)],
                    vsg=[], plot=[])
-        for name in (stem, stem + '_e_outros'):
-            d = os.path.join(base, VSG_DIR, name)
-            if os.path.isdir(d):
-                out['vsg'].append(d)
+        for root in sorted({os.path.join(base, VSG_DIR), self._vsgRootFor(path)}):
+            for name in (stem, stem + '_e_outros'):
+                d = os.path.join(root, name)
+                if os.path.isdir(d):
+                    out['vsg'].append(d)
         pdir = os.path.join(base, 'PLOT')
         try:
             names = sorted(os.listdir(pdir))
@@ -2957,11 +3090,11 @@ class MainWindow(QMainWindow):
         base = os.path.join(self.output_dir or self.input_dir or APP_DIR, NOISE_DIR)
         stems = [os.path.splitext(os.path.basename(e['path']))[0] for e in cat]
         out = dict(noise=[], vsg=[], plot=[])
-        vdir = os.path.join(base, VSG_DIR)
-        for n in sorted(os.listdir(vdir)) if os.path.isdir(vdir) else []:
-            key = n[:-len('_e_outros')] if n.endswith('_e_outros') else n
-            if os.path.isdir(os.path.join(vdir, n)) and key not in stems:
-                out['vsg'].append(os.path.join(vdir, n))
+        for vdir in self._vsgRoots():
+            for n in sorted(os.listdir(vdir)):
+                key = n[:-len('_e_outros')] if n.endswith('_e_outros') else n
+                if os.path.isdir(os.path.join(vdir, n)) and key not in stems:
+                    out['vsg'].append(os.path.join(vdir, n))
         pdir = os.path.join(base, 'PLOT')
         for n in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
             if os.path.isfile(os.path.join(pdir, n)) and \
@@ -3099,62 +3232,451 @@ class MainWindow(QMainWindow):
         if dlg.exec_() == QDialog.Accepted:
             self.deleteNoiseFiles()         # reopen with the updated list
 
-    def _noiseFileChooser(self, form, file_edit):
-        """ Rows 'Tipo de ruido' and 'Arquivo' of a noise dialog: the files
-        of the chosen kind (newest first); choosing one puts its path in
-        `file_edit` and emits its editingFinished (the dialogs that load
-        on the fly listen to it). The '...' button of the dialog still
-        picks any file(s). """
+    def _noiseFileChooser(self, form, file_edit, browse=None, whole_folder=False):
+        """ Rows 'Tipo de ruido' and 'Arquivo(s)' of a noise dialog: a list
+        with a check box per file of the chosen kind (newest first); the
+        checked ones go to `file_edit` ('; '-separated, kept hidden: it is
+        what the dialog reads) and its editingFinished is emitted (the
+        dialogs that load on the fly listen to it). `browse` ('...') goes
+        beside the list and still picks any file(s): those not in the list
+        are added to it, checked. whole_folder (VSG): for recorded data the
+        list is hidden and every file of the folder is taken (the dialog
+        then chooses the line). Returns (kind combo, list). """
         cfg = self.noiseSettings
         cat = self._noiseCatalog()
-        kind_box, file_box = QComboBox(), QComboBox()
-        file_box.setMinimumContentsLength(40)
+        kind_of = {e['path']: e['kind'] for e in cat}
+        kind_box = QComboBox()
         counts = {}
         for e in cat:
             counts[e['kind']] = counts.get(e['kind'], 0) + 1
+        # recorded data: the folder(s) the files are in (PRM/DATA/LINHAS), not "DATA"
+        ddirs = sorted({os.path.dirname(e['path']) for e in cat if e['kind'] == 'data'})
+        short = ['/'.join(os.path.normpath(d).split(os.sep)[-3:]) for d in ddirs]
+        dlabel = 'Dados gravados'          # the folder: row Pasta below
         for k, label in NOISE_FILE_KINDS:
             if counts.get(k) or k != 'other':
+                if k == 'data':
+                    label = dlabel
                 kind_box.addItem("%s (%d)" % (label, counts.get(k, 0)), k)
+                if k == 'data' and ddirs:
+                    kind_box.setItemData(kind_box.count() - 1, "\n".join(ddirs),
+                                         Qt.ToolTipRole)
         form.addRow("Tipo de ruido:", kind_box)
-        form.addRow("Arquivo:", file_box)
-        cur = file_edit.text().strip()
-        start = next((e['kind'] for e in cat if e['path'] == cur), None) \
+        # recorded data: one folder at a time (DATA folders of the project,
+        # folders used before, or any other picked with Escolher...)
+        dir_box = QComboBox()
+        dir_box.setMinimumContentsLength(40)
+        dir_pick = QPushButton("Escolher...")
+        dir_pick.setToolTip("Outra pasta de dados (ex.: OBN/DATA/LINHAS de outro projeto)")
+        dir_w = QWidget()
+        dl = QHBoxLayout(dir_w)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.addWidget(dir_box, 1)
+        dl.addWidget(dir_pick)
+        form.addRow("Pasta:", dir_w)
+        dir_label = form.labelForField(dir_w)
+        lst = QListWidget()
+        lst.setMinimumWidth(520)
+        lst.setMaximumHeight(150)
+        lst.setToolTip("Marque um ou varios arquivos (ex.: varios cabos de LINHAS)")
+        box = QWidget()
+        hl = QHBoxLayout(box)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(lst, 1)
+        side = QVBoxLayout()
+        if browse is not None:
+            browse.setText("Outro(s)...")
+            browse.setToolTip("Escolher arquivo(s) fora da lista")
+            side.addWidget(browse)
+        all_btn, none_btn = QPushButton("Todos"), QPushButton("Nenhum")
+        side.addWidget(all_btn)
+        side.addWidget(none_btn)
+        side.addStretch(1)
+        hl.addLayout(side)
+        file_edit.setParent(box)
+        file_edit.hide()
+        form.addRow("Arquivo(s):", box)
+        box_label = form.labelForField(box)
+        state = dict(busy=False)
+        disk = {}                       # folder -> [(path, label)] of a folder off the catalog
+
+        def short_dir(d):
+            return '/'.join(os.path.normpath(d).split(os.sep)[-3:])
+
+        def add_dir(d, select=False):
+            d = os.path.abspath(d)
+            i = dir_box.findData(d)
+            if i < 0:
+                dir_box.addItem(short_dir(d), d)
+                i = dir_box.count() - 1
+                dir_box.setItemData(i, d, Qt.ToolTipRole)
+            if select:
+                dir_box.blockSignals(True)
+                dir_box.setCurrentIndex(i)
+                dir_box.blockSignals(False)
+
+        def data_rows(d):
+            """ files of folder d: the catalog ones, else the .cseis on disk """
+            rows = [e for e in cat if e['kind'] == 'data' and os.path.dirname(e['path']) == d]
+            if rows:
+                return [(e['path'], e['label']) for e in rows]
+            if d not in disk:
+                out = []
+                for q in glob.glob(os.path.join(d, '*.cseis')):
+                    try:
+                        out.append((q, self._dataFileInfo(q)))
+                    except OSError:
+                        pass
+                out.sort(key=lambda r: -r[1]['time'])
+                disk[d] = [(q, i['label']) for q, i in out]
+            return disk[d]
+
+        def remember(d):
+            lst_d = [d] + [x for x in (cfg.get('data_dirs') or []) if x != d]
+            cfg['data_dirs'] = lst_d[:8]
+            cfg['data_dir_pick'] = d
+
+        def current_rows():
+            if kind_box.currentData() == 'data' and dir_box.count():
+                return [q for q, _ in data_rows(dir_box.currentData())]
+            return [e['path'] for e in cat if e['kind'] == kind_box.currentData()]
+
+        for d in ddirs + [x for x in (cfg.get('data_dirs') or []) if os.path.isdir(x)]:
+            add_dir(d)
+
+        def checked():
+            return [lst.item(r).data(Qt.UserRole) for r in range(lst.count())
+                    if lst.item(r).flags() & Qt.ItemIsUserCheckable
+                    and lst.item(r).checkState() == Qt.Checked]
+
+        def fill(paths):
+            state['busy'] = True
+            lst.clear()
+            want = set(paths)
+            k = kind_box.currentData()
+            is_data = k == 'data'
+            dir_w.setVisible(is_data)
+            if dir_label is not None:
+                dir_label.setVisible(is_data)
+            folder_mode = whole_folder and is_data
+            box.setVisible(not folder_mode)
+            if box_label is not None:
+                box_label.setVisible(not folder_mode)
+            if is_data and dir_box.count():
+                src = data_rows(dir_box.currentData())
+            else:
+                src = [(e['path'], e['label']) for e in cat if e['kind'] == k]
+            # file name first (the cable/line is at its end), then date and kind
+            rows = [("%s     %s" % (os.path.basename(q),
+                                    lab.split(os.path.basename(q))[0].strip()), q)
+                    for q, lab in src]
+            known = {p for _, p in rows}
+            for p in reversed([p for p in paths if p not in known]):
+                rows.insert(0, ("(fora da lista)   " + os.path.basename(p), p))
+            for label, path in rows:
+                it = QListWidgetItem(label)
+                it.setData(Qt.UserRole, path)
+                it.setToolTip(path)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if path in want else Qt.Unchecked)
+                lst.addItem(it)
+            if not rows:
+                it = QListWidgetItem("(nenhum arquivo deste tipo)")
+                it.setFlags(Qt.NoItemFlags)
+                lst.addItem(it)
+            state['busy'] = False
+
+        def push():
+            """ checked files -> file_edit (+ editingFinished) """
+            if state['busy']:
+                return
+            text = '; '.join(checked())
+            if text != file_edit.text().strip():
+                state['busy'] = True
+                file_edit.setText(text)
+                file_edit.editingFinished.emit()
+                state['busy'] = False
+
+        def from_edit():
+            """ file_edit changed outside (the '...' button): show those files """
+            if state['busy']:
+                return
+            paths = self._noisePaths(file_edit.text())
+            kinds = {kind_of.get(p) for p in paths}
+            dirs = {os.path.dirname(os.path.abspath(p)) for p in paths}
+            if paths and len(dirs) == 1 and kinds <= {'data', None} and \
+                    all(p.lower().endswith('.cseis') for p in paths):
+                kinds = {'data'}               # recorded data of one folder
+                d = dirs.pop()
+                add_dir(d, select=True)
+                remember(d)
+            if len(kinds) == 1 and None not in kinds:
+                i = kind_box.findData(kinds.pop())
+                if i >= 0 and i != kind_box.currentIndex():
+                    kind_box.blockSignals(True)
+                    kind_box.setCurrentIndex(i)
+                    kind_box.blockSignals(False)
+                    cfg['file_kind'] = kind_box.currentData()
+            fill(paths)
+
+        def on_kind(_=None):
+            cfg['file_kind'] = kind_box.currentData()
+            avail = set(current_rows())
+            paths = [p for p in self._noisePaths(file_edit.text()) if p in avail]
+            if whole_folder and kind_box.currentData() == 'data':
+                paths = current_rows()          # the whole folder
+            if not paths:
+                first = next(iter(current_rows()), None)
+                paths = [first] if first else []
+            fill(paths)
+            push()
+
+        def on_dir(_=None):
+            if dir_box.currentData():
+                remember(dir_box.currentData())
+            on_kind()
+
+        def pick_dir():
+            d = QFileDialog.getExistingDirectory(
+                form.parentWidget(), "Pasta de dados (.cseis)",
+                dir_box.currentData() or self._dataDir(), QFileDialog.DontUseNativeDialog)
+            if d:
+                add_dir(d, select=True)
+                on_dir()
+
+        def set_all(on):
+            state['busy'] = True
+            for r in range(lst.count()):
+                it = lst.item(r)
+                if it.flags() & Qt.ItemIsUserCheckable:
+                    it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            state['busy'] = False
+            push()
+
+        cur = [p for p in self._noisePaths(file_edit.text()) if os.path.isfile(p)]
+        cdirs = {os.path.dirname(os.path.abspath(p)) for p in cur}
+        cur_data = bool(cur) and len(cdirs) == 1 and \
+            all(kind_of.get(p) in ('data', None) and p.lower().endswith('.cseis') for p in cur)
+        if cur_data:
+            add_dir(next(iter(cdirs)), select=True)
+        elif cfg.get('data_dir_pick') and os.path.isdir(cfg['data_dir_pick']):
+            add_dir(cfg['data_dir_pick'], select=True)
+        start = ('data' if cur_data else None) \
+            or next((kind_of[p] for p in cur if p in kind_of), None) \
             or cfg.get('file_kind') \
             or next((k for k, _ in NOISE_FILE_KINDS if counts.get(k)), None)
         i = kind_box.findData(start)
         kind_box.setCurrentIndex(i if i >= 0 else 0)
-
-        def fill_files(keep=None):
-            file_box.blockSignals(True)
-            file_box.clear()
-            for e in cat:
-                if e['kind'] == kind_box.currentData():
-                    file_box.addItem(e['label'], e['path'])
-                    file_box.setItemData(file_box.count() - 1, e['path'],
-                                         Qt.ToolTipRole)
-            if file_box.count() == 0:
-                file_box.addItem("(nenhum arquivo deste tipo em NOISE)", None)
-            j = file_box.findData(keep) if keep else -1
-            file_box.setCurrentIndex(j if j >= 0 else 0)
-            file_box.blockSignals(False)
-
-        def on_file(_=None):
-            path = file_box.currentData()
-            if path and path != file_edit.text().strip():
-                file_edit.setText(path)
-                file_edit.editingFinished.emit()
-
-        def on_kind(_=None):
-            cfg['file_kind'] = kind_box.currentData()
-            fill_files()
-            on_file()
-        fill_files(keep=cur)
-        if not cur or cur not in [e['path'] for e in cat]:
-            if not os.path.isfile(self._noisePaths(cur)[0] if cur else ''):
-                on_file()               # stale/empty: take the newest
+        if whole_folder and kind_box.currentData() == 'data':
+            cur = current_rows()          # the whole folder: the dialog picks the line
+        if not cur:                       # stale/empty: take the newest
+            first = next(iter(current_rows()), None)
+            cur = [first] if first else []
+        fill(cur)
+        if '; '.join(cur) != file_edit.text().strip():
+            file_edit.setText('; '.join(cur))
+            file_edit.editingFinished.emit()
+        lst.itemChanged.connect(lambda _it: push())
         kind_box.currentIndexChanged.connect(on_kind)
-        file_box.currentIndexChanged.connect(on_file)
-        return kind_box, file_box
+        dir_box.currentIndexChanged.connect(on_dir)
+        dir_pick.clicked.connect(pick_dir)
+        file_edit.editingFinished.connect(from_edit)
+        all_btn.clicked.connect(lambda: set_all(True))
+        none_btn.clicked.connect(lambda: set_all(False))
+        return kind_box, lst
+
+    # ---- Load Data: a folder of lines (LINHAS) -> one layer -------------------
+    def _linesStartDir(self, kind):
+        cfg = self.noiseSettings
+        last = cfg.get('lines_dir_' + kind) or ''
+        if os.path.isdir(last):
+            return last
+        d = self._dataDir(kind)
+        lin = os.path.join(d, noise.LINES_DIR)
+        return lin if os.path.isdir(lin) else d
+
+    def loadLinesFolder(self, kind='obn'):
+        """ Load Data > Carregar pasta de linhas (toolbar D): every .cseis of a
+        folder (DATA/LINHAS: one continuous trace per node, one file per
+        line or cable; .cseis in records are joined first, as Load Data does)
+        -> ONE layer with id, line, node, x, y, water depth, file and trace of
+        every receiver, read from the trace headers only. The folder becomes
+        the data folder of the noise dialogs (Plotar ruido, VSG, ...), where
+        the line is chosen. """
+        kind = kind if kind in DATA_KINDS else 'obn'
+        kd = DATA_KINDS[kind]
+        title = 'Load Data %s -- pasta de linhas' % kd['name']
+        folder = QFileDialog.getExistingDirectory(
+            self, 'Pasta de linhas %s (ex.: DATA/%s)' % (kd['name'], noise.LINES_DIR),
+            self._linesStartDir(kind), QFileDialog.DontUseNativeDialog)
+        if not folder:
+            return
+        self._loadLinesFolder(kind, folder, title)
+
+    def _loadLinesFolder(self, kind, folder, title):
+        kd = DATA_KINDS[kind]
+        folder = os.path.abspath(folder)
+        names = sorted(n for n in os.listdir(folder) if n.lower().endswith('.cseis'))
+        if not names:
+            QMessageBox.warning(self, title, "Nenhum .cseis em %s." % folder)
+            return
+        prog = QProgressDialog("Lendo os cabecalhos das linhas...", "Parar", 0,
+                               len(names), self)
+        prog.setWindowTitle(title)
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        items, skipped = [], []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for k, nm in enumerate(names):
+                prog.setValue(k)
+                prog.setLabelText("Lendo %s (%d de %d)..." % (nm, k + 1, len(names)))
+                QApplication.processEvents()
+                if prog.wasCanceled():
+                    return
+                p = os.path.join(folder, nm)
+                if os.path.basename(folder).upper() == noise.LINES_DIR:
+                    path, meta = p, None          # LINHAS: continuous lines already
+                else:
+                    path, meta = self._recordsData(p, title)   # records -> joined
+                if path is None:
+                    skipped.append(nm)
+                    continue
+                for q, m in (zip(path, meta) if isinstance(path, (list, tuple))
+                             else [(path, meta)]):
+                    try:
+                        items.append((q, m, self._dataFileRecords(q)))
+                    except Exception as e:
+                        skipped.append("%s (%s)" % (os.path.basename(q), e))
+        finally:
+            QApplication.restoreOverrideCursor()
+            prog.close()
+        if not items:
+            QMessageBox.warning(self, title, "Nenhuma linha lida em %s." % folder)
+            return
+        # files made from records go to LINHAS: that is the folder of the layer
+        dirs = {os.path.dirname(os.path.abspath(q)) for q, _, _ in items}
+        lfolder = dirs.pop() if len(dirs) == 1 else folder
+        paths = [q for q, _, _ in items]
+
+        def when(t):
+            dt = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=float(t))
+            return dt.strftime('%Y-%m-%d %H:%M:%S')
+
+        lay = self._memLayer('Point', [
+            ('id', QVariant.String), ('linha', QVariant.Int), ('node', QVariant.Int),
+            ('x', QVariant.Double), ('y', QVariant.Double),
+            ('lamina_dagua', QVariant.Double), ('arquivo', QVariant.String),
+            ('traco', QVariant.Int), ('inicio', QVariant.String)])
+        feats, nrec, nox, lines_all = [], 0, 0, set()
+        rows, fss, t0s = [], set(), []
+        for q, m, r in items:
+            ok = np.flatnonzero(~(np.isnan(r['x']) | np.isnan(r['y'])))
+            nox += r['n'] - len(ok)
+            base = os.path.basename(q)
+            for i in ok:
+                f = QgsFeature(lay.fields())
+                f.setGeometry(QgsGeometry.fromPointXY(
+                    QgsPointXY(float(r['x'][i]), float(r['y'][i]))))
+                f.setAttributes([
+                    str(r['ids'][i]), int(r['lines'][i]), int(r['obns'][i]),
+                    float(r['x'][i]), float(r['y'][i]),
+                    None if np.isnan(r['z'][i]) else float(r['z'][i]), base,
+                    int(r['trcno'][i]),
+                    when(r['al']['t0'][i]) if r['al']['t0'] is not None else None])
+                feats.append(f)
+            nrec += len(ok)
+            lns = sorted(set(r['lines'][ok].tolist()))
+            lines_all.update(lns)
+            fss.add(round(r['fs'], 6))
+            if r['al']['t0'] is not None:
+                t0s.append(float(np.min(r['al']['t0'])))
+            al = r['al']['aligned']
+            rows.append("<tr><td>%s</td><td>%s</td><td align='right'>%d</td>"
+                        "<td align='right'>%.2f h</td><td align='right'>%g Hz</td>"
+                        "<td>%s</td></tr>" % (
+                            base, ', '.join(map(str, lns)), len(ok),
+                            r['ns'] / r['fs'] / 3600.0, r['fs'],
+                            "<font color='#007a3d'>sim</font>" if al else
+                            ("?" if al is None else "<font color='#b00000'>NAO</font>")))
+        lay.dataProvider().addFeatures(feats)
+        lay.updateExtents()
+        # this folder replaces its old layer and the layers of its single files
+        for key, d in list(self.dynDefs.items()):
+            if d.get('data') and key in self.layers and (
+                    d.get('file') in paths or key == 'data_%s_%s' % (kind, lfolder)):
+                self._unloadLayer(key)
+                if key in self.layerOrder:
+                    self.layerOrder.remove(key)
+        lkey = 'data_%s_%s' % (kind, lfolder)
+        short = '/'.join(os.path.normpath(lfolder).split(os.sep)[-3:])
+        self._addGeneratedLayer(
+            lkey, 'Dado %s %s -- %d linhas, %d receptores'
+            % (kd['name'], short, len(lines_all), nrec), lay, '; '.join(paths), 'point',
+            style=dict(color=QColor('#0050c8' if kind == 'obn' else '#c85000'),
+                       size=3.5, shape='square'), data=True)
+        dead = dict(dead_ids=[], dead_x=[], dead_y=[], dead_z=[])
+        for _q, m, _r in items:
+            for k2 in dead:
+                dead[k2] += list((m or {}).get(k2) or [])
+        self._deadLayer(kind, lfolder, short, dead)
+        self.refreshCanvas()
+        # the noise dialogs (Plotar ruido, VSG...) and the SW Tomografia start here
+        cfg = self.noiseSettings
+        files = '; '.join(paths)
+        cfg.update({'data_file': files, 'last_file': files, 'file_kind': 'data',
+                    'data_dir_pick': lfolder, 'lines_dir_' + kind: lfolder})
+        cfg['data_dirs'] = ([lfolder] + [x for x in (cfg.get('data_dirs') or [])
+                                         if x != lfolder])[:8]
+        self._noiseCatCache = None
+        # report
+        msg = ["<b>%s</b>: %d arquivo(s), %d linha(s), %d receptores (so os "
+               "cabecalhos foram lidos)." % (lfolder, len(items), len(lines_all), nrec)]
+        if len(fss) > 1:
+            msg.append("<font color='#b00000'><b>Amostragens diferentes</b> entre os "
+                       "arquivos: %s Hz.</font>" % ', '.join('%g' % v for v in sorted(fss)))
+        if len(t0s) > 1 and max(t0s) - min(t0s) > 1.0:
+            msg.append("Inicios diferentes entre os arquivos: de %s a %s (a SW "
+                       "Tomografia usa o trecho comum)." % (when(min(t0s)), when(max(t0s))))
+        if nox:
+            msg.append("<font color='#b00000'>%d traco(s) sem coordenadas (fora da "
+                       "camada).</font>" % nox)
+        if skipped:
+            msg.append("<font color='#b00000'>Ignorados: %s.</font>" % ', '.join(skipped))
+        if dead['dead_ids']:
+            msg.append("%d receptor(es) mortos na camada <i>Mortos</i>." % len(dead['dead_ids']))
+        msg.append("<table cellspacing=6><tr><th>arquivo</th><th>linha(s)</th>"
+                   "<th>receptores</th><th>duracao</th><th>amostragem</th>"
+                   "<th>tracos alinhados</th></tr>%s</table>" % ''.join(rows))
+        msg.append("Camada <b>%s</b> (Info: id, linha, node, x, y, lamina_dagua, "
+                   "arquivo, traco, inicio). Plotar ruido, VSG e SW Tomografia abrem "
+                   "nesta pasta; escolha la a linha." % self.dynDefs[lkey]['title'])
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setTextFormat(Qt.RichText)
+        box.setText("<br><br>".join(msg))
+        box.exec_()
+
+    def _dataFileRecords(self, path):
+        """ Header information of one continuous .cseis: ids, x, y, z (water
+        depth; from the receivers layers when the file has none), line,
+        node, trcno, time alignment, n, ns, fs. """
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            tr, fs, h = noise.readCseis(path, mmap=True)
+        n, ns = tr.shape
+        if n == 0:
+            raise ValueError("sem tracos")
+        ids, x, y, z = noise.traceIds(h, path, n)
+        x, y, z = self._fillFromReceivers(ids, x, y, z)
+        _near_id, near_d, near_z = self._nearestReceivers(x, y)
+        fill = np.isnan(z) & (near_d <= DATA_NEAR_M)
+        z[fill] = near_z[fill]
+        lines, obns = noise.lineObn(ids)
+        trcno = (np.asarray(h['trcno'], dtype=int) if 'trcno' in h
+                 else np.arange(1, n + 1))
+        return dict(ids=ids, x=x, y=y, z=z, lines=lines, obns=obns, trcno=trcno,
+                    al=noise.timeAlignment(h, fs), n=n, ns=ns, fs=fs)
 
     # ---- Load Data: recorded .cseis of DATA ---------------------------------
     def _dataDir(self, kind=None):
@@ -3667,6 +4189,10 @@ class MainWindow(QMainWindow):
         if len(paths) > 1 and any(p.lower().endswith('.npz') for p in paths):
             raise ValueError("so um .npz por vez (varios arquivos: so .cseis)")
         data = noise.loadNoise(paths, mmap)
+        if not data['meta'].get('kind') and paths and all(
+                p.lower().endswith('.cseis') and not os.path.isfile(os.path.splitext(p)[0] + '.json')
+                for p in paths):
+            data['meta']['kind'] = 'data'   # no .json: recorded data (modelled noise has one)
         x, y, z = self._fillFromReceivers(data['ids'], data['x'], data['y'],
                                           data['z'], data['meta'].get('receivers'))
         bad = np.isnan(x) | np.isnan(y)
@@ -4604,8 +5130,7 @@ class MainWindow(QMainWindow):
         row.addWidget(browse)
 
         browse.clicked.connect(lambda: self._pickNoiseFiles(dlg, file_edit))
-        self._noiseFileChooser(form, file_edit)
-        form.addRow("Arquivo(s) escolhido(s):", row)
+        self._noiseFileChooser(form, file_edit, browse)
 
         def spin(val, lo, hi, dec, suffix, special=None):
             sb = QDoubleSpinBox()
@@ -4767,8 +5292,7 @@ class MainWindow(QMainWindow):
         row.addWidget(file_edit, 1)
         row.addWidget(browse)
         browse.clicked.connect(lambda: self._pickNoiseFiles(dlg, file_edit))
-        self._noiseFileChooser(form, file_edit)
-        form.addRow("Arquivo(s) escolhido(s):", row)
+        self._noiseFileChooser(form, file_edit, browse)
 
         def spin(val, lo, hi, dec, suffix, special=None):
             sb = QDoubleSpinBox()
@@ -5177,7 +5701,7 @@ class MainWindow(QMainWindow):
         return False
 
     def plotNoise(self, data_file=None, sel_key=None, start_select=False,
-                  use_sel=False):
+                  use_sel=False, fixed_line=None):
         """ Toolbar/Modelagem de Ruido > Plotar ruido: the traces
         of one receiver line (or all) of the noise/data file(s) -> .cseis in
         NOISE/PLOT -> SeaView, optionally band-pass filtered. No
@@ -5187,6 +5711,8 @@ class MainWindow(QMainWindow):
         the nodes selected on the map (start_select: the selection tool
         starts at once; use_sel: the selection is the initial choice). """
         title = 'Plotar dado' if data_file else 'Plotar ruido'
+        if fixed_line is not None:
+            title = 'Plotar ruido -- linha %d' % fixed_line
         cfg = self.noiseSettings
         if data_file and sel_key is None:
             sel_key = next((k for k, d in self.dynDefs.items()
@@ -5199,19 +5725,23 @@ class MainWindow(QMainWindow):
         file_edit = QLineEdit(data_file or cfg.get('last_file') or '')
         browse = QPushButton("...")
         if data_file:
-            form.addRow("Dado:", QLabel(os.path.basename(data_file)))
+            form.addRow("Dado:", QLabel(self._noiseFilesLabel(data_file)))
         else:
             row = QHBoxLayout()
             row.addWidget(file_edit, 1)
             row.addWidget(browse)
-            self._noiseFileChooser(form, file_edit)
-            form.addRow("Arquivo(s) escolhido(s):", row)
+            self._noiseFileChooser(form, file_edit, browse)
         line_box = QComboBox()
         sel_btn = QPushButton("Selecionar no mapa")
         sel_btn.setToolTip("Escolher os nodes no mapa: arrastar = retangulo "
                            "(troca a selecao), Ctrl+arrastar soma, Shift+arrastar "
                            "tira, clique num node liga/desliga")
-        if sel_key:
+        if fixed_line is not None:          # line chosen on the map (arrow tool)
+            line_box.setParent(dlg)
+            line_box.hide()
+            sel_btn.setParent(dlg)
+            sel_btn.hide()
+        elif sel_key:
             lrow = QHBoxLayout()
             lrow.addWidget(line_box, 1)
             lrow.addWidget(sel_btn)
@@ -5288,7 +5818,7 @@ class MainWindow(QMainWindow):
             for ln in sorted(set(lines.tolist())):
                 line_box.addItem("Linha %d (%d %ss)" % (ln, int((lines == ln).sum()),
                                                         state['rec']), ln)
-            want = cfg.get('plot_line')
+            want = cfg.get('plot_line') if fixed_line is None else fixed_line
             if sel_key and (use_sel or start_select):
                 want = 'sel'
             i = line_box.findData(want) if want is not None else -1
@@ -5401,6 +5931,144 @@ class MainWindow(QMainWindow):
                 self.startDataSelect(sel_key)
         dlg.show()
         return dlg
+
+    # -------------------------------------- Selecionar linha (arrow tool)
+    def _dataLayerFiles(self, key):
+        return [q for q in self._noisePaths(self.dynDefs.get(key, {}).get('file') or '')
+                if os.path.isfile(q)]
+
+    def _lineSelClicked(self, point, button):
+        """ Arrow tool: left = select the line of the nearest data node;
+        right = (select it if the click is on a node, then) the menu. """
+        hit = self._nearestDataNode(point)
+        if button == Qt.RightButton:
+            if hit is not None and (self._lineSel is None or
+                                    (hit[0], hit[1]) != (self._lineSel['key'],
+                                                         self._lineSel['line'])):
+                self._selectLine(*hit)
+            self._lineSelMenu()
+            return
+        if hit is None:
+            self._clearLineSel()
+            self.statusbar.showMessage("Nenhum receptor de dado perto do clique "
+                                       "(carregue com Load Data)", 6000)
+            return
+        self._selectLine(*hit)
+
+    def _nearestDataNode(self, point):
+        """ (layer key, line) of the data node nearest to point, or None. """
+        tol = 10 * self.map_canvas.mapUnitsPerPixel()
+        best, bd = None, None
+        root = QgsProject.instance().layerTreeRoot()
+        for key, d in self.dynDefs.items():
+            lay = self.layers.get(key)
+            if not d.get('data') or lay is None or 'linha' not in lay.fields().names():
+                continue
+            node = root.findLayer(lay.id())
+            if node is not None and not node.isVisible():
+                continue
+            rect = QgsRectangle(point.x() - tol, point.y() - tol,
+                                point.x() + tol, point.y() + tol)
+            for f in lay.getFeatures(QgsFeatureRequest().setFilterRect(rect)):
+                q = f.geometry().asPoint()
+                dd = math.hypot(q.x() - point.x(), q.y() - point.y())
+                if dd <= tol and (bd is None or dd < bd):
+                    best, bd = (key, int(f['linha'])), dd
+        return best
+
+    def _selectLine(self, key, line):
+        lay = self.layers[key]
+        names = lay.fields().names()
+        ids, bases = [], set()
+        for f in lay.getFeatures():
+            if f['linha'] == line:
+                ids.append(f.id())
+                if 'arquivo' in names and f['arquivo']:
+                    bases.add(str(f['arquivo']))
+        files = self._dataLayerFiles(key)
+        lfiles = [q for q in files if os.path.basename(q) in bases] if bases else files
+        for k2, l2 in self.layers.items():          # one selection at a time
+            if k2 != key and self.dynDefs.get(k2, {}).get('data'):
+                l2.removeSelection()
+        lay.selectByIds(ids)
+        rec = 'PRMs' if self.dynDefs[key].get('title', '').startswith('Dado PRM') else 'OBNs'
+        self._lineSel = dict(key=key, line=line, files=lfiles or files,
+                             all_files=files, n=len(ids), rec=rec)
+        self._showLineInfo(lay, ids)
+        self.statusbar.showMessage(
+            "Linha %d selecionada (%d %s). Botao direito: Plotar ruido / VSG."
+            % (line, len(ids), rec), 15000)
+        self.refreshCanvas()
+
+    def _showLineInfo(self, lay, ids):
+        """ Box at the bottom-right of the map: the selected line. """
+        sel = self._lineSel
+        names = lay.fields().names()
+        nf = 'node' if 'node' in names else ('receptor' if 'receptor' in names else None)
+        feats = list(lay.getFeatures(QgsFeatureRequest().setFilterFids(ids)))
+        pairs = sorted([((int(f[nf]) if nf and f[nf] is not None else 0),
+                         f.geometry().asPoint()) for f in feats], key=lambda t: t[0])
+        nodes = [n for n, _ in pairs] if nf else []
+        pts = [q for _, q in pairs]
+        rows = ["<b style='font-size:13pt'>Linha %d</b>" % sel['line'],
+                "%d %s%s" % (sel['n'], sel['rec'],
+                             " (node %d a %d)" % (nodes[0], nodes[-1]) if nodes else "")]
+        if len(pts) > 1:
+            order = list(range(len(pts)))          # pts in node order
+            a, b = pts[0], pts[-1]
+            ln = math.hypot(b.x() - a.x(), b.y() - a.y())
+            az = math.degrees(math.atan2(b.x() - a.x(), b.y() - a.y())) % 360.0
+            sp = [math.hypot(pts[order[i + 1]].x() - pts[order[i]].x(),
+                             pts[order[i + 1]].y() - pts[order[i]].y())
+                  for i in range(len(order) - 1)]
+            rows.append("Comprimento %.1f km, azimute %.0f&deg;, espacamento %.0f m"
+                        % (ln / 1000.0, az, float(np.median(sp))))
+        wf = next((n for n in ('lamina_dagua', 'profundidade') if n in names), None)
+        z = [abs(float(f[wf])) for f in feats if wf and f[wf] not in (None, '') and f[wf] == f[wf]]
+        if z:
+            rows.append("Lamina d'agua %.0f a %.0f m" % (min(z), max(z)))
+        for q in sel['files'][:2]:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    tr, fs, _h = noise.readCseis(q, mmap=True, headers=False)
+                rows.append("%s: %.2f h a %g Hz" % (os.path.basename(q),
+                                                     tr.shape[1] / fs / 3600.0, fs))
+            except Exception:
+                rows.append(os.path.basename(q))
+        rows.append("<span style='color:#606060'>Botao direito: Plotar ruido / VSG</span>")
+        self.lineInfo.setText("<br>".join(rows))
+        self.lineInfo.adjustSize()
+        self.lineInfo.show()
+        self.lineInfo.raise_()
+        self._positionLineInfo()
+
+    def _clearLineSel(self):
+        if self._lineSel and self._lineSel['key'] in self.layers:
+            self.layers[self._lineSel['key']].removeSelection()
+        self._lineSel = None
+        self.lineInfo.hide()
+        self.refreshCanvas()
+
+    def _lineSelMenu(self):
+        menu = QMenu(self)
+        sel = self._lineSel
+        if sel is None:
+            a = menu.addAction("Clique num receptor para escolher a linha")
+            a.setEnabled(False)
+        else:
+            a = menu.addAction("Linha %d (%d %s)" % (sel['line'], sel['n'], sel['rec']))
+            a.setEnabled(False)
+            menu.addSeparator()
+            menu.addAction("Plotar ruido (SeaView)...").triggered.connect(
+                lambda: self.plotNoise(data_file='; '.join(sel['files']), sel_key='',
+                                       fixed_line=sel['line']))
+            menu.addAction("Calcular VSGs (fontes virtuais na linha)...").triggered.connect(
+                lambda: self.computeVSG(data_file='; '.join(sel['all_files']),
+                                        fixed_line=sel['line']))
+            menu.addSeparator()
+            menu.addAction("Limpar selecao").triggered.connect(self._clearLineSel)
+        menu.exec_(QCursor.pos())
 
     # -------------------------------------- Plotar dado: nodes on the map
     def startDataSelect(self, key):
@@ -5575,7 +6243,7 @@ class MainWindow(QMainWindow):
         cfg = self.noiseSettings.get('tomo', {})
         tomo_gui.XcorrDialog(self, cfg.get('file')).exec_()
 
-    def computeVSG(self):
+    def computeVSG(self, data_file=None, fixed_line=None):
         """ Toolbar VSG / Modelagem de Ruido > VSGs por interferometria:
         every chosen receiver is a virtual source; its correlation with the
         receivers of its line (or within a radius) is its common receiver
@@ -5586,15 +6254,21 @@ class MainWindow(QMainWindow):
         title = 'VSGs por interferometria'
         cfg = self.noiseSettings
         dlg = QDialog(self)
-        dlg.setWindowTitle("VSGs por interferometria (correlacao cruzada)")
+        dlg.setWindowTitle("VSGs por interferometria (correlacao cruzada)" +
+                           ("" if fixed_line is None else " -- linha %d" % fixed_line))
         form = QFormLayout(dlg)
-        file_edit = QLineEdit(cfg.get('last_file') or '')
+        file_edit = QLineEdit(data_file or cfg.get('last_file') or '')
         browse = QPushButton("...")
         row = QHBoxLayout()
         row.addWidget(file_edit, 1)
         row.addWidget(browse)
-        self._noiseFileChooser(form, file_edit)
-        form.addRow("Arquivo(s) escolhido(s):", row)
+        if data_file:                       # from the map (arrow tool): nothing to choose
+            dd = {os.path.dirname(q) for q in self._noisePaths(data_file)}
+            form.addRow("Dado:", QLabel(
+                "pasta %s" % '/'.join(os.path.normpath(dd.pop()).split(os.sep)[-3:])
+                if len(dd) == 1 else self._noiseFilesLabel(data_file)))
+        else:
+            self._noiseFileChooser(form, file_edit, browse, whole_folder=True)
         info = QLabel("")
         info.setWordWrap(True)
         form.addRow("", info)
@@ -5675,7 +6349,7 @@ class MainWindow(QMainWindow):
                 info.setText("Escolha o arquivo de ruido (.cseis).")
                 return False
             try:
-                data = self._loadNoiseData(path)
+                data = self._loadNoiseData(path, mmap=True)   # traces read when used
             except Exception as e:
                 info.setText("Nao foi possivel ler o arquivo: %s" % e)
                 return False
@@ -5685,7 +6359,7 @@ class MainWindow(QMainWindow):
             for ln in sorted(set(lines.tolist())):
                 line_box.addItem("Linha %d (%d %s)" % (ln, int((lines == ln).sum()),
                                                        rec), ln)
-            i = line_box.findData(cfg.get('vsg_line'))
+            i = line_box.findData(cfg.get('vsg_line') if fixed_line is None else fixed_line)
             line_box.setCurrentIndex(i if i >= 0 else 0)
             meta = data['meta']
             n, nt = data['traces'].shape
@@ -5698,9 +6372,10 @@ class MainWindow(QMainWindow):
 
         def resolved():
             meta = state['data']['meta']
-            # microseism: the slowest wave is the Scholte (cSch ~ 650 m/s in
-            # Mero at 0.4-1 Hz), so the automatic lag uses 500 m/s
-            c0 = VSG_MICRO_C if meta.get('kind') == 'microseism' else \
+            # microseism and recorded data (passive OBN/PRM): the slowest wave
+            # is the Scholte (~470-650 m/s at 0.1-1 Hz), so the automatic lag
+            # uses 500 m/s (1500 m/s would cut it at the long offsets)
+            c0 = VSG_MICRO_C if meta.get('kind') in ('microseism', 'data') else \
                 meta.get('c', 1500.0)
             return self._noiseBand(meta, state['data']['fs'], fmin.value(),
                                    fmax.value()) + (c.value() or c0,)
@@ -5764,6 +6439,13 @@ class MainWindow(QMainWindow):
             est.setText("<i>%d fontes virtuais, %d tracos, atraso maximo %.1f s "
                         "(%d amostras) = %.2f GB em %d arquivo(s)</i>"
                         % (nsrc, ntr, T, ns, gb, len(groups)))
+        if fixed_line is not None:          # line chosen on the map: sources on it
+            src_box.setCurrentIndex(max(0, src_box.findData('line')))
+            for w in (src_box, line_box):
+                w.setVisible(False)
+                lab = form.labelForField(w)
+                if lab is not None:
+                    lab.setVisible(False)
         for w in (src_box, rcv_box, line_box):
             w.currentIndexChanged.connect(update)
         for w in (radius, c, maxlag):
@@ -5821,7 +6503,25 @@ class MainWindow(QMainWindow):
         base = self._noiseDir()
         if base is None:
             return
-        out_dir = os.path.join(base, VSG_DIR, self._plotBase(state['path']))
+        # the files really used (whole folder loaded: only those with the
+        # virtual sources and receivers of the plan) name the VSG set
+        used_text = state['path']
+        paths = self._noisePaths(state['path'])
+        trs = data['traces']
+        if isinstance(trs, noise.RowStack) and len(paths) == len(trs.maps):
+            used = set()
+            for _ln, ms, recv in groups:
+                used.update(ms)
+                for r in recv.values():
+                    used.update(int(v) for v in r)
+            u = np.array(sorted(used), dtype=np.int64)
+            keep = [paths[k] for k in range(len(paths))
+                    if np.any((u >= trs.off[k]) & (u < trs.off[k + 1]))]
+            if keep:
+                used_text = '; '.join(keep)
+        vroot = self._vsgRootFor((self._noisePaths(used_text) or [''])[0])
+        out_dir = os.path.join(vroot, self._plotBase(used_text))
+        self.noiseSettings['vsg_root_last'] = vroot
         try:
             os.makedirs(out_dir, exist_ok=True)
         except OSError as e:
@@ -5897,7 +6597,7 @@ class MainWindow(QMainWindow):
                     noise.writeCseis(out, np.vstack(traces), fs, heads, defs)
                     written.append(out)
             with open(os.path.join(out_dir, 'vsg_params.json'), 'w') as fh:
-                json.dump(dict(noise_file=state['path'], fmin=lo, fmax=hi, c=vel,
+                json.dump(dict(noise_file=used_text, fmin=lo, fmax=hi, c=vel,
                                seg_len=seg.value(), whiten=whiten.isChecked(),
                                maxlag=T, symmetric=sym.isChecked(),
                                masters=src_box.currentData(), step=step.value(),
@@ -5930,89 +6630,114 @@ class MainWindow(QMainWindow):
         n = noise._idNumber(sid)
         return n if n else int(line) * 10000 + int(obn)
 
-    def plotVSG(self):
-        """ Toolbar Plotar VSG: choose a folder of NOISE/VSG, show its virtual
-        sources on the map and plot the VSG of the receiver clicked (the map
-        tool stays on: each click plots another one) with its dispersion
-        image D(f, c) (vsg_plot.VSGWindow). """
+    def plotVSG(self, choose=False):
+        """ Plotar VSG (see _plotVSG); the pressed button follows the map tool. """
+        try:
+            self._plotVSG(choose)
+        finally:
+            self._syncToolChecks()
+
+    def _plotVSG(self, choose=False):
+        """ Toolbar Plotar VSG: the lines of virtual sources of the VSG
+        directory (default NOISE/VSG: every set in it, one line per noise
+        file; a repeated line comes from the newest set) go to the map;
+        click a line, then the reference receiver on it: its VSG is plotted
+        (window with D(f, c), or straight to SeaView: vsgPlotMode). Right
+        click on the map goes back to choosing the line. choose=True (right
+        click on the button > Escolher diretorio): directory and mode first. """
         title = 'Plotar VSG'
         base = self._noiseDir()
         if base is None:
             return
-        sets = vsg_plot.vsgSets(os.path.join(base, VSG_DIR))
-        if not sets:
-            QMessageBox.warning(self, title, "Nenhum VSG em %s: calcule antes "
-                                "com o botao VSG." % os.path.join(base, VSG_DIR))
-            return
         cfg = self.noiseSettings
-        chosen = sets[0]
-        if len(sets) > 1:
+        roots = [r for r in self._vsgRoots() if vsg_plot.vsgSets(r)]
+        default = roots[0] if roots else os.path.join(base, VSG_DIR)
+        root = cfg.get('vsg_root_chosen') \
+            if os.path.isdir(cfg.get('vsg_root_chosen') or '') else default
+        if choose:
             dlg = QDialog(self)
-            dlg.setWindowTitle("Plotar VSG -- escolha os VSGs")
+            dlg.setWindowTitle("Plotar VSG -- diretorio e modo")
             form = QFormLayout(dlg)
-            combo = QComboBox()
-            for k, vs in enumerate(sets):
-                combo.addItem(vs['label'], k)
-                if vs['dir'] == cfg.get('vsg_plot_dir'):
-                    combo.setCurrentIndex(k)
-            form.addRow("VSGs (NOISE/VSG):", combo)
+            edit = QLineEdit(root)
+            edit.setMinimumWidth(520)
+            pick = QPushButton("Escolher...")
+
+            def browse():
+                d = QFileDialog.getExistingDirectory(
+                    dlg, "Diretorio de VSGs (DATA/VSG, NOISE/VSG ou um conjunto)", edit.text() or default,
+                    QFileDialog.DontUseNativeDialog)
+                if d:
+                    edit.setText(d)
+            pick.clicked.connect(browse)
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(pick)
+            form.addRow("Diretorio:", row)
             mode_combo = QComboBox()
             mode_combo.addItem("Janela do SEISPAS (VSG + D(f, c))", 'window')
             mode_combo.addItem("SeaView direto", 'seaview')
             mode_combo.setCurrentIndex(1 if self.vsgPlotMode() == 'seaview' else 0)
             form.addRow("Ao clicar a referencia:", mode_combo)
-            form.addRow(QLabel("<i>Depois clique no mapa o receptor de referencia "
-                               "(fonte virtual, estrelas verdes).</i>"))
+            form.addRow(QLabel("<i>Um diretorio VSG junta todos os conjuntos (uma linha por "
+                               "arquivo de ruido); um conjunto so tambem serve.<br>"
+                               "Depois: clique a linha no mapa e em seguida o receptor "
+                               "de referencia.</i>"))
             bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             bb.accepted.connect(dlg.accept)
             bb.rejected.connect(dlg.reject)
             form.addRow(bb)
             if dlg.exec_() != QDialog.Accepted:
                 return
-            chosen = sets[combo.currentData()]
+            root = edit.text().strip() or default
+            # a folder typed/picked here stays; back to the default = automatic
+            cfg['vsg_root_chosen'] = '' if os.path.abspath(root) == os.path.abspath(default) else root
             self.setVSGPlotMode(mode_combo.currentData())
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            index = vsg_plot.VSGIndex(chosen)
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(self, title, "Nao foi possivel ler os VSGs:\n%s" % e)
+        if glob.glob(os.path.join(root, 'VSG_L*.cseis')):        # one set
+            sets = [vs for vs in vsg_plot.vsgSets(os.path.dirname(root))
+                    if os.path.abspath(vs['dir']) == os.path.abspath(root)]
+        else:
+            sets = vsg_plot.vsgSets(root)
+        if not sets:
+            QMessageBox.warning(self, title, "Nenhum VSG em %s: calcule antes com o "
+                                "botao VSG (ou escolha outro diretorio com o botao "
+                                "direito no icone)." % root)
             return
-        finally:
-            QApplication.restoreOverrideCursor()
-        if not index.sources:
-            QMessageBox.warning(self, title, "Nenhuma fonte virtual em %s." % chosen['dir'])
-            return
-        cfg['vsg_plot_dir'] = chosen['dir']
-        self._vsgIndex = index
-        m = index.meta or {}
-        if m.get('lines') and m.get('receivers'):
-            self._showMicroseismLines(m['receivers'], m['lines'],
-                                      index.params.get('noise_file', ''))
-        self._vsgSourcesLayer(index)
-        seaview = self.vsgPlotMode() == 'seaview'
-        if self._vsgWin is not None:
+        chosen, dup = vsg_plot.mergeSets(sets, root)
+        if dup:
+            self.statusbar.showMessage("Linhas repetidas (vale o conjunto mais recente): "
+                                       + "; ".join("L%s: %s (fora: %s)" % d for d in dup[:4]),
+                                       15000)
+        index = self._vsgIndex
+        if index is None or os.path.abspath(index.dir) != os.path.abspath(root) \
+                or getattr(index, '_files', None) != chosen['files']:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                self._vsgWin.setIndex(index)
-            except RuntimeError:               # window already deleted
-                self._vsgWin = None
-        if self._vsgWin is None and not seaview:
-            self._vsgWin = vsg_plot.VSGWindow(
-                self, index, on_select=self._vsgSelected,
-                plot_dir=self._plotDir(), seaview=self._openSeaView)
-            self._vsgWin.destroyed.connect(self._vsgClosed)
+                index = vsg_plot.VSGIndex(chosen)
+                index._files = list(chosen['files'])
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, title, "Nao foi possivel ler os VSGs:\n%s" % e)
+                return
+            finally:
+                QApplication.restoreOverrideCursor()
+            if not index.sources:
+                QMessageBox.warning(self, title, "Nenhuma fonte virtual em %s." % root)
+                return
+            if self._vsgWin is not None:
+                try:
+                    self._vsgWin.setIndex(index)
+                except RuntimeError:               # window already deleted
+                    self._vsgWin = None
+        self._vsgIndex = index
+        self._vsgSourcesLayer(index)
         if self.map_canvas.mapTool() is not self.tool_vsgpick:
             self._prevMapTool = self.map_canvas.mapTool()
         self.map_canvas.setMapTool(self.tool_vsgpick)
-        if seaview:
-            self.statusbar.showMessage(
-                "Plotar VSG (SeaView direto): clique no mapa o receptor de referencia "
-                "(estrela verde); cada clique abre aquele VSG no SeaView", 20000)
-            return
+        nl = len(set(s['line'] for s in index.sources))
         self.statusbar.showMessage(
-            "Plotar VSG: clique no mapa o receptor de referencia (fonte virtual, "
-            "estrela verde); cada clique plota outro VSG", 20000)
-        self._vsgWin.show()
-        self._vsgWin.select(0)
+            "Plotar VSG (%s): clique o OBN de referencia (estrela verde) -- %d linha(s), "
+            "%d fontes virtuais; cada clique plota outro VSG"
+            % ('SeaView' if self.vsgPlotMode() == 'seaview' else 'janela', nl,
+               len(index.sources)), 30000)
 
     def nakamuraHV(self):
         """ Computation > Nakamura H/V (OBN 4C), toolbar H/V: choose one or
@@ -6121,6 +6846,8 @@ class MainWindow(QMainWindow):
                                    % (rec['id'], res['f0'], res['A0']), 15000)
 
     def _vsgSourcesLayer(self, index):
+        """ 'vsg_sources': every virtual source (OBN) of the VSG directory,
+        all lines; clicking one plots its VSG (its line is implied). """
         fields = [('vsg', QVariant.String), ('linha', QVariant.Int),
                   ('receptor', QVariant.Int), ('profundidade', QVariant.Double)]
         lay = self._memLayer('Point', fields)
@@ -6132,12 +6859,13 @@ class MainWindow(QMainWindow):
             feats.append(f)
         lay.dataProvider().addFeatures(feats)
         lay.updateExtents()
-        for key in ('vsg_receivers', 'vsg_master'):
+        for key in ('vsg_receivers', 'vsg_master', 'vsg_lines', 'vsg_line_sel'):
             if key in self.layers:
                 self._unloadLayer(key)
+        nl = len(set(s['line'] for s in index.sources))
         self._addGeneratedLayer(
-            'vsg_sources', 'Fontes virtuais (VSG) -- %s (%d)'
-            % (os.path.basename(index.dir), len(index.sources)), lay, index.dir,
+            'vsg_sources', 'Fontes virtuais (VSG) -- %s (%d linha(s))'
+            % (os.path.basename(index.dir), nl), lay, index.dir,
             'point', style=dict(color=QColor('#007a3d'), size=3.5, shape='star'))
         self.refreshCanvas()
 
@@ -6180,6 +6908,23 @@ class MainWindow(QMainWindow):
             style=dict(color=QColor('#ffd400'), size=6.0, shape='star'))
         self.refreshCanvas()
 
+    def _syncToolChecks(self):
+        """ The pressed toolbar tool = the map tool in use (Pan, Zoom In,
+        Info, Connect, Plotar VSG); none pressed for the other click tools. """
+        tool = self.map_canvas.mapTool()
+        acts = {self.tool_pan_tool: 'actionPan', self.tool_zoomin: 'actionZoomin',
+                self.tool_info: 'actionInfo', self.tool_connect: 'connect_action',
+                self.tool_vsgpick: 'actionPlotVSG', self.tool_linesel: 'actionLineSel'}
+        act = getattr(self, acts.get(tool, ''), None)
+        if act is not None:
+            act.setChecked(True)
+        else:
+            cur = self.toolGroup.checkedAction()
+            if cur is not None:
+                self.toolGroup.setExclusive(False)
+                cur.setChecked(False)
+                self.toolGroup.setExclusive(True)
+
     def vsgPlotMode(self):
         m = self.noiseSettings.get('vsg_plot_mode', 'window')
         return m if m in ('window', 'seaview') else 'window'
@@ -6218,64 +6963,36 @@ class MainWindow(QMainWindow):
                 s['line'], s['obn'], os.path.basename(out)), 10000)
             self._openSeaView(out)
             return
+        if self._vsgWin is None:
+            self._vsgWin = vsg_plot.VSGWindow(
+                self, self._vsgIndex, on_select=self._vsgSelected,
+                plot_dir=self._plotDir(), seaview=self._openSeaView)
+            self._vsgWin.destroyed.connect(self._vsgClosed)
         win = self._vsgWin
         win.show()
         win.raise_()
         win.select(i)
 
     def _vsgPicked(self, point, button=None):
-        index, win = self._vsgIndex, self._vsgWin
-        if index is None or (win is None and self.vsgPlotMode() != 'seaview'):
+        """ Plotar VSG click: the nearest virtual source (any line) -> its VSG. """
+        index = self._vsgIndex
+        if index is None:
             self.map_canvas.setMapTool(self._prevMapTool or self.tool_pan_tool)
             return
-        on = self._vsgOnMsLine(index, point)
-        if on is not None:
-            if on[0] is None:
-                self.statusbar.showMessage(
-                    "A linha %d nao tem VSG neste conjunto (%s)"
-                    % (on[1], os.path.basename(index.dir)), 8000)
-                return
-            self._vsgShow(on[0])
+        if button == Qt.RightButton:
             return
         i, d = index.nearest(point.x(), point.y())
-        tol = 8 * self.map_canvas.mapUnitsPerPixel()
-        tol = max(tol, 0.5 * index.spacing)
+        tol = max(10 * self.map_canvas.mapUnitsPerPixel(), 0.5 * index.spacing)
         if d > tol:
             self.statusbar.showMessage(
-                "Nenhuma fonte virtual perto do clique (a mais proxima: L%d R%d "
-                "a %.0f m)" % (index.sources[i]['line'], index.sources[i]['obn'],
-                               d), 8000)
+                "Nenhuma fonte virtual perto do clique (a mais proxima: L%d R%d a %.0f m)"
+                % (index.sources[i]['line'], index.sources[i]['obn'], d), 8000)
             return
         self._vsgShow(i)
 
-    def _vsgOnMsLine(self, index, point):
-        """ Click on (near) a feature of 'ms_lines': (i, line) with i = the
-        virtual source of that line nearest to the click (None if the set
-        has no VSG of that line); None when the click is off the feature. """
-        lay = self.layers.get('ms_lines')
-        if lay is None or not self._isVisible('ms_lines'):
-            return None
-        pg = QgsGeometry.fromPointXY(QgsPointXY(point.x(), point.y()))
-        tol = 12 * self.map_canvas.mapUnitsPerPixel()
-        best = None
-        for f in lay.getFeatures():
-            d = f.geometry().distance(pg)
-            if d <= tol and (best is None or d < best[0]):
-                best = (d, int(f['linha']))
-        if best is None:
-            return None
-        line = best[1]
-        cand = [k for k, s in enumerate(index.sources) if s['line'] == line]
-        if not cand:
-            return (None, line)
-        xy = index.xy[cand]
-        k = int(np.argmin(np.hypot(xy[:, 0] - point.x(), xy[:, 1] - point.y())))
-        return (cand[k], line)
-
     def _vsgClosed(self, *_):
+        # the VSG tool stays on: the next click picks another reference
         self._vsgWin = None
-        if self.map_canvas.mapTool() is self.tool_vsgpick:
-            self.map_canvas.setMapTool(self._prevMapTool or self.tool_pan_tool)
 
     def _noiseCorrParams(self, data):
         meta = data['meta']
@@ -6750,6 +7467,12 @@ class MainWindow(QMainWindow):
         self.refreshCanvas()
         self._saveParams()
 
+    def _positionLineInfo(self):
+        if self.lineInfo.isVisible():
+            m = 10
+            self.lineInfo.move(max(self.map_canvas.width() - self.lineInfo.width() - m, 0),
+                               max(self.map_canvas.height() - self.lineInfo.height() - m, 0))
+
     def _positionLogo(self):
         if self.logoLabel is not None:
             margin = 10
@@ -6759,6 +7482,7 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event):
         if obj is self.map_canvas and event.type() == QEvent.Resize:
             self._positionLogo()
+            self._positionLineInfo()
             if self.layerOrderPanel.isVisible():
                 self._placePanel(self.layerOrderPanel, 'layer_order',
                                  lambda w: QPoint(10, 10))
@@ -7106,6 +7830,8 @@ class MainWindow(QMainWindow):
         if isinstance(ns, dict):
             self.noiseSettings = dict(NOISE_DEFAULTS, **{
                 k: v for k, v in ns.items() if k in NOISE_DEFAULTS})
+            t = self.noiseSettings.get('tomo')
+            self.noiseSettings['tomo'] = dict(t) if isinstance(t, dict) else {}
             dc = self.noiseSettings.get('dir_c')
             if dc and not (NOISE_C_RANGE[0] <= dc <= NOISE_C_RANGE[1]):
                 self.noiseSettings['dir_c'] = None     # e.g. a 2 m/s typo

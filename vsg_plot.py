@@ -12,6 +12,7 @@ the map). Nomenclature of the group's EAGE paper: C_AB(tau), causal / nao
 causal, D(w, c), f_n, alpha_w, alpha_b, c_Sch.
 """
 import os
+import re
 import glob
 import json
 import datetime
@@ -60,11 +61,36 @@ def vsgSets(root):
     return out
 
 
+def mergeSets(sets, root):
+    """ One set with the lines of all `sets` (vsgSets, newest first): per
+    line (VSG_L<line>.cseis) the file of the newest set. Returns
+    (vset with file_sets = set folder of each file, [(line, kept set,
+    left-out set)] of the repeated lines). """
+    files, fsets, seen, dup = [], [], {}, []
+    for vs in sets:
+        for f in vs['files']:
+            m = re.search(r'VSG_L(\d+)', os.path.basename(f))
+            line = int(m.group(1)) if m else f
+            if line in seen:
+                dup.append((line, os.path.basename(seen[line]), os.path.basename(vs['dir'])))
+                continue
+            seen[line] = vs['dir']
+            files.append(f)
+            fsets.append(vs['dir'])
+    params = sets[0]['params'] if sets else {}
+    vset = dict(dir=root, files=files, params=params, file_sets=fsets,
+                time=max([vs['time'] for vs in sets] or [0]),
+                label='%s (%d linhas de %d conjunto(s))'
+                % (os.path.basename(root), len(files), len(sets)))
+    return vset, dup
+
+
 class VSGIndex:
     def __init__(self, vset):
         self.dir = vset['dir']
         self.params = vset['params']
         self.label = vset['label']
+        self.file_sets = vset.get('file_sets') or [self.dir] * len(vset['files'])
         self.files = []
         self.sources = []            # dict(id, line, obn, x, y, file, rows)
         for fi, path in enumerate(vset['files']):
@@ -126,7 +152,7 @@ def writeVSG(index, i, plot_dir):
     keep = [k for k, _, _ in defs if k not in ('trcno', 'nsamp', 'sampint_us')]
     heads = [{k: h[k][j] for k in keep} for j in range(len(tr))]
     out = os.path.join(plot_dir, '%s_VSG_L%04d_R%04d.cseis' % (
-        os.path.basename(index.dir), s['line'], s['obn']))
+        os.path.basename(index.file_sets[s['file']]), s['line'], s['obn']))
     noise.writeCseis(out, tr.astype(np.float32), fs, heads, defs)
     return out
 
@@ -275,6 +301,23 @@ class VSGWindow(QDialog):
             w.valueChanged.connect(self.redraw)
         self.sv_btn.clicked.connect(self._toSeaView)
         self.resize(1400, 900)
+        self._sized = False
+
+    def showEvent(self, ev):
+        """ First show: twice the height (it came out flat), up to 92 % of
+        the screen's available height, at the top of the screen. """
+        super().showEvent(ev)
+        if self._sized:
+            return
+        self._sized = True
+        scr = self.screen() if hasattr(self, 'screen') else None
+        if scr is None:
+            return
+        av = scr.availableGeometry()
+        h = min(2 * self.height(), int(av.height() * 0.92))
+        w = min(max(self.width(), 1400), int(av.width() * 0.96))
+        self.resize(w, h)
+        self.move(av.x() + (av.width() - w) // 2, av.y() + int(av.height() * 0.02))
 
     # ------------------------------------------------------------- sources
     def setIndex(self, index):

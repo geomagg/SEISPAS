@@ -1017,11 +1017,13 @@ def _cseisHead(n, ns, fs, headers, defs=None):
             np.dtype([('h', rec), ('s', '<f4', (ns,))]))
 
 
-def readCseis(path, mmap=False):
+def readCseis(path, mmap=False, headers=True):
     """ (traces (n, ns) float32, fs, headers dict name -> array (n,)) of a
     .cseis written by SeaSeis (versions 0.3/0.4, 4-byte samples). mmap:
     traces stay on disk (read-only memmap, read when indexed) and only the
-    headers are loaded -- for indexing big files. """
+    headers are loaded -- for indexing big files. headers=False (with
+    mmap): not even those (they sit before every trace, so reading them
+    touches the whole file on disk) -- shape and fs only, {} headers. """
     with open(path, 'rb') as fh:
         ident = fh.read(8)
         if not ident.startswith((b'CSEIS', b'OSEIS')):
@@ -1069,7 +1071,10 @@ def readCseis(path, mmap=False):
                               "ignorados (%d tracos inteiros)"
                               % (os.path.basename(path), extra, nrec))
             raw = np.memmap(path, dtype=dtype, mode='r', offset=start, shape=(nrec,))
-            heads = {name: np.array(raw['h'][name]) for name in rec.names}
+            if not headers:
+                return raw['s'], 1000.0 / dt_ms, {}
+            hb = np.array(raw['h'])              # all trace headers in one pass
+            heads = {name: hb[name] for name in rec.names}
             return raw['s'], 1000.0 / dt_ms, heads
         raw = np.fromfile(fh, dtype=dtype)
     heads = {name: raw['h'][name] for name in rec.names}
@@ -1888,6 +1893,52 @@ def cseisRecordsToCseis(path, plan, progress=None):
             json.dump(meta, fh, indent=1, default=str)
 
 
+class RowStack:
+    """ Traces of several .cseis memmaps seen as one (n, nt) float32 array
+    without loading them: indexing by rows (int, slice, list/array of
+    indices or a boolean mask) reads only those traces from disk. """
+
+    def __init__(self, maps, nt):
+        self.maps = maps
+        self.off = np.concatenate([[0], np.cumsum([m.shape[0] for m in maps])])
+        self.shape = (int(self.off[-1]), int(nt))
+        self.dtype = np.dtype(np.float32)
+        self.ndim = 2
+
+    def __len__(self):
+        return self.shape[0]
+
+    def _rows(self, key):
+        if isinstance(key, (int, np.integer)):
+            return np.array([key % self.shape[0]]), True
+        if isinstance(key, slice):
+            return np.arange(self.shape[0])[key], False
+        idx = np.asarray(key)
+        if idx.dtype == bool:
+            idx = np.flatnonzero(idx)
+        return idx.astype(np.int64) % max(self.shape[0], 1), False
+
+    def __getitem__(self, key):
+        cols = slice(None)
+        if isinstance(key, tuple):
+            key, cols = key[0], key[1]
+        idx, single = self._rows(key)
+        out = np.empty((len(idx), self.shape[1]), np.float32)
+        for k, m in enumerate(self.maps):
+            sel = (idx >= self.off[k]) & (idx < self.off[k + 1])
+            if sel.any():
+                out[sel] = m[idx[sel] - self.off[k], :self.shape[1]]
+        out = out[:, cols]
+        return out[0] if single else out
+
+    def __array__(self, dtype=None, copy=None):
+        a = self[np.arange(self.shape[0])]
+        return a.astype(dtype) if dtype is not None else a
+
+    def astype(self, dtype, copy=True):
+        return np.asarray(self).astype(dtype)
+
+
 def loadNoise(paths, mmap=False):
     """ Noise traces from a .npz (modelling, old format) or one or more
     .cseis (modelled or recorded). Returns dict traces (n, nt) float32,
@@ -1934,9 +1985,22 @@ def loadNoise(paths, mmap=False):
             # modelled file: the exact ids (leading zeros, 8 or 9 digits)
             if isinstance(side_ids, list) and len(side_ids) == n:
                 ids[-n:] = [str(s) for s in side_ids]
+    if len(paths) > 1:            # several files: the kind they all share
+        kinds = set()
+        for q in paths:
+            try:
+                with open(_sidecar(q)) as fh:
+                    kinds.add(json.load(fh).get('kind'))
+            except (OSError, ValueError, AttributeError):
+                kinds.add(None)
+        if len(kinds) == 1 and None not in kinds:
+            meta['kind'] = kinds.pop()
     nt = min(t.shape[1] for t in traces)
     traces = [t[:, :nt] for t in traces]               # common length
+    # mmap: one file -> its memmap; several -> RowStack (reads only the
+    # traces indexed); else everything in memory
     traces = (traces[0] if mmap and len(traces) == 1 else
+              RowStack(traces, nt) if mmap else
               np.vstack(traces).astype(np.float32))
     return dict(traces=traces,
                 ids=np.array(ids), x=np.concatenate(xs), y=np.concatenate(ys),
