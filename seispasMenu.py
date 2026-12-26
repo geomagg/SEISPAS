@@ -37,6 +37,7 @@ from qgis.core import (QgsProject, QgsVectorLayer, QgsFeatureRequest,
                        QgsRasterShader, QgsColorRampShader,
                        QgsSingleBandPseudoColorRenderer, QgsVectorFileWriter,
                        QgsCategorizedSymbolRenderer, QgsRendererCategory,
+                       QgsGraduatedSymbolRenderer, QgsRendererRange,
                        QgsPalLayerSettings, QgsTextFormat,
                        QgsTextBufferSettings, QgsVectorLayerSimpleLabeling,
                        QgsMarkerLineSymbolLayer, QgsSimpleMarkerSymbolLayer,
@@ -51,6 +52,11 @@ import vsg_plot
 import nakamura
 import tomo
 import tomo_gui
+import inversion_gui
+import fk_gui
+import pairpick_gui
+import tomo3d
+import tomo3d_gui
 import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
 
 # ---------------------------------------------------------------------------
@@ -333,9 +339,11 @@ nodes vao para o mapa e o subarranjo se escolhe no mapa ou pela coluna Usar.</li
 <li><b>Correlacao dos pares</b>: resultados em <code>TOMO/&lt;subarranjo&gt;/</code>.</li>
 </ol>
 <h3>SW Tomografia (onda de Scholte por ruido ambiente)</h3>
-<p>Passos 1 e 2 da tomografia; os seguintes (pick automatico nos pares, QC,
-secao e mapas de Vs) continuam no SeaView, menu <b>SW Tomografia</b>, que le os
-mesmos arquivos.</p>
+<p>A tomografia esta sendo trazida inteira para o SEISPAS: subarranjos,
+correlacao, supergather e inversao de Vs 1D ja estao aqui; os passos seguintes
+(pick automatico nos pares, QC, secao e mapas de Vs) por enquanto continuam no
+SeaView, menu <b>SW Tomografia</b>. Os dois programas leem os mesmos arquivos.
+Os botoes <b>S</b> e <b>SV</b> da barra abrem o SeaView.</p>
 <ul>
 <li><b>SW Tomografia &gt; Subarranjos...</b> -- pasta com um <code>.cseis</code>
 por linha e um traco continuo por node (ex.: os <code>_hidrofone_L&lt;cabo&gt;</code>
@@ -346,7 +354,14 @@ tira, clique liga/desliga; a coluna <b>Usar</b> poe/tira a linha inteira.
 Resumo: nodes, linhas, abertura, espacamento tipico e pares. <b>Salvar</b> grava
 o arquivo de subarranjos (mesmo formato do SeaView: <code>pasta_dados</code>,
 <code>subarranjo nome cor</code>, uma linha por node). Use um arquivo por
-conjunto de dados (PRM separado do OBN).</li>
+conjunto de dados (PRM separado do OBN). <b>Gerenciar...</b>: todos os
+subarranjos do arquivo com a correlacao (data, tamanho, inversao); marque
+varios (todos, os sem correlacao, os correlacionados) e apague do arquivo,
+opcionalmente com as pastas <code>TOMO/&lt;nome&gt;</code>. So e apagada a pasta
+cujo <code>parametros.txt</code> aponta este subarranjo e este arquivo, ou a
+correlacao interrompida (sem <code>parametros.txt</code>, so com arquivos da
+correlacao); pastas de mesmo nome feitas por outro arquivo de subarranjos
+ficam. Pastas orfas (subarranjo ja apagado) tambem aparecem.</li>
 <li><b>SW Tomografia &gt; Correlacao dos pares e supergather...</b> -- para o
 subarranjo escolhido: em cada janela (com sobreposicao) e em cada node, media
 fora, taper, passa-banda, normalizacao no tempo (one-bit ou media movel) e
@@ -363,6 +378,65 @@ se a pasta das linhas tiver outro nome, a TOMO fica dentro dela):
 <code>parametros.txt</code>; o supergather pode ser aberto no SeaView no fim.
 Banda: comece em fmin = 0,1 Hz (abaixo disso o modo comum lento do PRM domina
 com o branqueamento).</li>
+<li><b>SW Tomografia &gt; Filtro f-k do supergather (guiada x Scholte)...</b> --
+f-k do supergather (espelhado em offset e tempo, com zeros nas bordas) e uma
+linha f = c k: <i>velocidade constante</i> (um clique no f-k escolhe c) ou
+<i>linha desenhada</i> (cliques poem pontos, direito apaga). Acima da linha
+(c alto) ficam os <b>modos guiados</b> (c &gt; Vp da agua, so acima dos cortes;
+curvas de Pekeris com a lamina e o Vp do fundo); abaixo, a <b>Scholte</b>. Abaixo
+do primeiro corte nao ha guiada e tudo vai para a Scholte. Escolhida a linha, o
+botao verde <b>Filtrar e mostrar sismogramas</b> abre outra janela com o
+supergather sem filtro, a guiada e a Scholte; <b>Salvar filtrados</b> grava
+<code>supergather_guiada.cseis</code>, <code>supergather_scholte.cseis</code> e
+<code>fk_filtro.txt</code> (guiada + Scholte = original).</li>
+<li>No Filtro f-k, o botao azul <b>Comparar f-c</b> mostra o D(f, c) do sem filtro,
+da guiada e da Scholte lado a lado, com a linha atual.</li>
+<li><b>SW Tomografia &gt; Curva de dispersao de referencia (pick no D(f, c))...</b> --
+escolha o subarranjo e o supergather (<i>Scholte (filtro f-k)</i>, <i>sem filtro</i>
+ou <i>guiada</i>). <b>Mutagem</b> opcional (acima e zerado): <i>linha desenhada</i>
+ou <i>velocidade</i> (fica t &gt; x/v + folga). D(f, c) por phase-shift (Park et al.
+1998): clique esquerdo = pick do modo fundamental de Scholte (ajustado ao maximo
+da coluna), direito apaga; um clique sem arrastar pica tambem com a lupa ativa, e
+a roda do mouse da zoom. Referencias: lambda = 2 dx (aliasing), lambda = abertura,
+velocidade da agua, modos de Pekeris e a linha do filtro f-k. <b>Salvar curva</b>
+grava <code>curva_referencia.txt</code> (e a imagem D(f, c)); <b>Inversao 1D</b>
+salva e abre a inversao.</li>
+<li><b>SW Tomografia &gt; Inversao 1D da curva de referencia...</b> -- le a curva do
+subarranjo. <b>Gerar modelo inicial</b> (camadas crescendo com a profundidade,
+Vs ~ c/0,9 em lambda/2,5, Vp linear ate o Vp na base) e <b>Inverter</b>
+(Levenberg-Marquardt em ln Vs com suavizacao; Vp, densidade e espessuras fixos;
+Vs &lt; Vp/1,2). A lamina d'agua vem da camada OBN/PRM receivers (profundidade nos
+nodes do subarranjo) quando carregada. Resultado em
+<code>TOMO/&lt;subarranjo&gt;/inversao_vs.csv</code>, no formato do SeaView; ao
+reabrir, o CSV salvo depois da curva e carregado. Botao <b>Ajuda</b> das janelas:
+detalhes e a fisica.</li>
+<li><b>SW Tomografia &gt; Picks por par (zeros de J0)...</b> -- velocidade de fase do
+modo fundamental de Scholte de cada par de <code>pares.cseis</code>:
+  <ul>
+  <li>Cruzamentos por zero da parte real do espectro cruzado (~ J0(2&pi; f r / c)),
+  depois do filtro casado com a referencia. A referencia e o modelo invertido ou a
+  curva de referencia.</li>
+  <li>Criterios: tolerancia, r/&lambda; minimo e maximo (automatico 1/(2 tolerancia),
+  onde a tolerancia ainda separa os ramos de J0) e SNR.</li>
+  <li>Graficos de QC e navegacao par a par.</li>
+  <li>Grava <code>picks_pares.txt</code>, <code>dispersao_pares.txt</code> e
+  <code>assimetria_pares.txt</code> no formato do SeaView.</li>
+  </ul></li>
+<li><b>SW Tomografia &gt; Mapas c(x, y, f) e Vs 3D...</b> -- de
+<code>dispersao_pares.txt</code> ao Vs em profundidade:
+  <ul>
+  <li>Mapas de velocidade de fase por frequencia: raios retos entre os nodes, modelo
+  suave. Suavizacao e amplitude escolhidas por validacao cruzada deixando nodes de fora;
+  frequencia cujo mapa nao preve os pares de fora fica plana e nao entra no Vs.</li>
+  <li>Modelo medio: o <code>inversao_vs.csv</code> reajustado a mediana dos pares.</li>
+  <li>Vs 1D em cada celula (anomalias dos mapas sobre a curva do modelo medio),
+  processos em paralelo.</li>
+  <li><i>Mostrar no mapa</i>: o mapa c(f) ou a fatia de Vs como camada de celulas
+  (UTM, girada com a grade) neste mapa, com barra de cor na legenda.</li>
+  <li>Grava <code>mapas_velocidade_fase.txt</code>, <code>vs_celulas.txt</code> e
+  <code>vs_3d.sgy</code>, <code>vs_rel_3d.sgy</code>, <code>vs_sens_3d.sgy</code> no
+  formato do SeaView (pergunta antes de substituir os do SeaView).</li>
+  </ul></li>
 </ul>
 <h3>Load Data (dado gravado)</h3>
 <p>A pasta <code>DATA</code> da Work Directory tem uma subpasta por tipo de
@@ -1449,7 +1523,7 @@ class MainWindow(QMainWindow):
             tip='H/V e P/Z do ruido ambiente de um OBN 4C (.cseis com '
                 'hidrofone, Z, crossline e inline): f0 e A0 com criterios SESAME')
 
-        # SW Tomografia (Scholte wave, steps 1-2; the rest in SeaView)
+        # SW Tomografia (Scholte wave) in SEISPAS; toolbar S / SV open SeaView
         tomoMenu = menubar.addMenu('SW Tomografia')
         self._addMenuAction(tomoMenu, 'Subarranjos (selecao de nodes e linhas)...',
             lambda _=False: self.tomoSubarrays(),
@@ -1459,6 +1533,29 @@ class MainWindow(QMainWindow):
             lambda _=False: self.tomoXcorr(),
             tip='Interferometria de todos os pares de um subarranjo e supergather '
                 '(classes de offset) em TOMO/<subarranjo>, para o SeaView')
+        self._addMenuAction(tomoMenu, 'Filtro f-k do supergather (guiada x Scholte)...',
+            lambda _=False: self.tomoFKFilter(),
+            tip='f-k do supergather: linha f = c k (velocidade ou desenhada); acima = '
+                'modos guiados, abaixo = Scholte. Grava supergather_guiada.cseis e '
+                'supergather_scholte.cseis em TOMO/<subarranjo>')
+        self._addMenuAction(tomoMenu, 'Curva de dispersao de referencia (pick no D(f, c))...',
+            lambda _=False: self.tomoPickCurve(),
+            tip='D(f, c) do supergather (Scholte do filtro f-k, sem filtro ou guiada), '
+                'mutagem opcional e picks do modo fundamental de Scholte '
+                '(TOMO/<subarranjo>/curva_referencia.txt)')
+        self._addMenuAction(tomoMenu, 'Inversao 1D da curva de referencia...',
+            lambda _=False: self.tomoInversion(),
+            tip='Curva de referencia -> Vs por camada (Vp, densidade e espessuras fixos); '
+                'TOMO/<subarranjo>/inversao_vs.csv, o mesmo arquivo do SeaView')
+        self._addMenuAction(tomoMenu, 'Picks por par (zeros de J0)...',
+            lambda _=False: self.tomoPairPicks(),
+            tip='Velocidade de fase de cada par (zeros de J0 com filtro casado na referencia); '
+                'picks_pares.txt e dispersao_pares.txt em TOMO/<subarranjo>, para o SeaView')
+        self._addMenuAction(tomoMenu, 'Mapas c(x, y, f) e Vs 3D...',
+            lambda _=False: self.tomoMaps(),
+            tip='Tomografia das velocidades dos pares (mapas por frequencia), Vs 1D em cada '
+                'celula e vs_3d.sgy, vs_rel_3d.sgy, vs_sens_3d.sgy em TOMO/<subarranjo>')
+        tomoMenu.addSeparator()
         self._addMenuAction(tomoMenu, 'Abrir supergather no SeaView...',
             lambda _=False: self.tomoOpenSupergather(), shortcut='Ctrl+Shift+S',
             tip='Lista os subarranjos ja correlacionados (TOMO/<subarranjo>/'
@@ -2120,8 +2217,28 @@ class MainWindow(QMainWindow):
         if self.dynDefs.get(key, {}).get('bathy'):
             self._styleContours(key)
             return
+        if self.dynDefs.get(key, {}).get('tomo'):
+            self._applyTomoRenderer(key)
+            return
         layer.setRenderer(QgsSingleSymbolRenderer(self._layerSymbol(key)))
         layer.setOpacity(st['opacity'])
+        layer.triggerRepaint()
+
+    def _applyTomoRenderer(self, key):
+        """ Graduated colours of a tomography cell layer (showTomoCells):
+        the classes come from the tomography window; only the opacity of the
+        style applies """
+        layer, d = self.layers[key], self.dynDefs[key]
+        ranges = []
+        for lo, hi, rgb in d['classes']:
+            col = '%d,%d,%d,255' % tuple(rgb)
+            sym = QgsFillSymbol.createSimple({'color': col, 'outline_color': col,
+                                              'outline_width': '0.1'})
+            label = ('< %.4g' % hi if lo <= -1e29 else '> %.4g' % lo if hi >= 1e29
+                     else '%.4g - %.4g' % (lo, hi))
+            ranges.append(QgsRendererRange(lo, hi, sym, label))
+        layer.setRenderer(QgsGraduatedSymbolRenderer(d['field'], ranges))
+        layer.setOpacity(self.styles[key]['opacity'])
         layer.triggerRepaint()
 
     def _visibleKeys(self):
@@ -6732,10 +6849,15 @@ class MainWindow(QMainWindow):
         self._tomoWin.show()
 
     def tomoOpenSupergather(self):
-        """ Toolbar S / SW Tomografia > Abrir supergather: the subarrays
-        already correlated (TOMO/<sub>/supergather.cseis, newest first, with
-        nodes/pares/janela of parametros.txt) -> SeaView. """
-        title = 'Supergather'
+        """ Toolbar S / SW Tomografia > Abrir supergather -> SeaView. """
+        path = self._chooseSupergather('Supergather')
+        if path:
+            self._openSeaView(path)
+
+    def _chooseSupergather(self, title):
+        """ The subarrays already correlated (TOMO/<sub>/supergather.cseis,
+        newest first, with nodes/pares/janela of parametros.txt) or another
+        file -> path, or None. """
         cfg = self.noiseSettings.get('tomo', {})
         roots = []
         if cfg.get('folder'):
@@ -6772,7 +6894,7 @@ class MainWindow(QMainWindow):
                 self, title, "Subarranjos correlacionados (%s):"
                 % os.path.dirname(os.path.dirname(files[0])), labels + [other], 0, False)
             if not ok:
-                return
+                return None
             if item != other:
                 path = files[labels.index(item)]
         if path is None:
@@ -6782,13 +6904,233 @@ class MainWindow(QMainWindow):
                 self, title, start, 'SeaSeis (*.cseis);;Todos os arquivos (*)',
                 options=QFileDialog.DontUseNativeDialog)
             if not path:
-                return
-        self._openSeaView(path)
+                return None
+        return path
 
     def tomoXcorr(self):
         """ SW Tomografia > Correlacao dos pares e supergather. """
         cfg = self.noiseSettings.get('tomo', {})
         tomo_gui.XcorrDialog(self, cfg.get('file')).exec_()
+
+    def tomoPickCurve(self, path=None):
+        """ SW Tomografia > Curva de dispersao de referencia: supergather ->
+        D(f, c) -> picks (inversion_gui.PickWindow, one window per subarray
+        folder). path: a supergather of the folder (else chosen). """
+        path = path or self._chooseSupergather(inversion_gui.TITLE_PICK)
+        if not path:
+            return
+        key = os.path.dirname(os.path.abspath(path))
+        wins = getattr(self, '_pickWins', {})
+        self._pickWins = wins
+        w = wins.get(key)
+        if w is not None:
+            try:
+                w.show()
+                w.raise_()
+                w.activateWindow()
+                return
+            except RuntimeError:
+                pass
+        hw, _ = self._tomoWaterDepth(path)
+        try:
+            w = inversion_gui.PickWindow(self, path, hw)
+        except Exception as e:                       # noqa: BLE001
+            QMessageBox.warning(self, inversion_gui.TITLE_PICK,
+                                "Nao consegui abrir %s:\n%s" % (path, e))
+            return
+        wins[key] = w
+        w.destroyed.connect(lambda *_, k=key: wins.pop(k, None))
+        w.show()
+
+    def tomoInversion(self, path=None):
+        """ SW Tomografia > Inversao 1D da curva de referencia: the curve of
+        a subarray folder -> Vs(z) (inversion_gui.InversionWindow, one window
+        per folder). path: a supergather of the folder (else chosen); an open
+        window reloads the curve. """
+        path = path or self._chooseSupergather(inversion_gui.TITLE)
+        if not path:
+            return
+        key = os.path.dirname(os.path.abspath(path))
+        wins = getattr(self, '_invWins', {})
+        self._invWins = wins
+        w = wins.get(key)
+        if w is not None:
+            try:
+                w.reloadCurve(quiet=True, newer=True)
+                w.show()
+                w.raise_()
+                w.activateWindow()
+                return
+            except RuntimeError:
+                pass
+        hw, info = self._tomoWaterDepth(path)
+        try:
+            w = inversion_gui.InversionWindow(self, path, hw)
+        except Exception as e:                       # noqa: BLE001
+            QMessageBox.warning(self, inversion_gui.TITLE,
+                                "Nao consegui abrir %s:\n%s" % (path, e))
+            return
+        w.setWaterInfo(info)
+        wins[key] = w
+        w.destroyed.connect(lambda *_, k=key: wins.pop(k, None))
+        w.show()
+
+    def tomoPairPicks(self, path=None):
+        """ SW Tomografia > Picks por par: J0 zero crossings of every pair of a
+        subarray folder (pairpick_gui.PairPickWindow, one window per folder). """
+        path = path or self._chooseSupergather(pairpick_gui.TITLE)
+        if not path:
+            return
+        key = os.path.dirname(os.path.abspath(path))
+        if not os.path.isfile(os.path.join(key, 'pares.cseis')):
+            QMessageBox.warning(self, pairpick_gui.TITLE,
+                                "Sem pares.cseis em %s: rode a Correlacao dos pares." % key)
+            return
+        wins = getattr(self, '_pairWins', {})
+        self._pairWins = wins
+        w = wins.get(key)
+        if w is not None:
+            try:
+                w.show()
+                w.raise_()
+                w.activateWindow()
+                return
+            except RuntimeError:
+                pass
+        try:
+            w = pairpick_gui.PairPickWindow(self, key)
+        except Exception as e:                       # noqa: BLE001
+            QMessageBox.warning(self, pairpick_gui.TITLE,
+                                "Nao consegui abrir %s:\n%s" % (key, e))
+            return
+        wins[key] = w
+        w.destroyed.connect(lambda *_, k=key: wins.pop(k, None))
+        w.show()
+
+    def tomoMaps(self, path=None):
+        """ SW Tomografia > Mapas c(x, y, f) e Vs 3D (tomo3d_gui.TomoWindow,
+        one window per subarray folder). """
+        path = path or self._chooseSupergather(tomo3d_gui.TITLE)
+        if not path:
+            return
+        key = os.path.dirname(os.path.abspath(path))
+        if not any(os.path.isfile(os.path.join(key, n)) for n in tomo3d.DISP_FILES):
+            QMessageBox.warning(self, tomo3d_gui.TITLE,
+                                "Sem dispersao_pares.txt em %s: faca os Picks por par." % key)
+            return
+        wins = getattr(self, '_tomoWins', {})
+        self._tomoWins = wins
+        w = wins.get(key)
+        if w is not None:
+            try:
+                w.show()
+                w.raise_()
+                w.activateWindow()
+                return
+            except RuntimeError:
+                pass
+        try:
+            w = tomo3d_gui.TomoWindow(self, key)
+        except Exception as e:                       # noqa: BLE001
+            QMessageBox.warning(self, tomo3d_gui.TITLE,
+                                "Nao consegui abrir %s:\n%s" % (key, e))
+            return
+        wins[key] = w
+        w.destroyed.connect(lambda *_, k=key: wins.pop(k, None))
+        w.show()
+
+    def showTomoCells(self, key, title, rings, fields, rows, field, classes, stops,
+                      caption, source):
+        """ Tomography window (tomo3d_gui) > Mostrar no mapa: a temporary
+        polygon layer `key` (replaced if there), one polygon per grid cell
+        (`rings` of (x, y) in the project CRS), attributes `fields`
+        [(name, type)] / `rows`, coloured by `field` in `classes`
+        [(lo, hi, (r, g, b))]; `stops` [(value, (r, g, b))] and `caption` make
+        its colour bar in the legend. Returns the number of cells. """
+        qtype = {int: QVariant.Int, float: QVariant.Double, str: QVariant.String}
+        layer = self._memLayer('Polygon', [(n, qtype[t]) for n, t in fields])
+        feats = []
+        for ring, row in zip(rings, rows):
+            f = QgsFeature(layer.fields())
+            f.setGeometry(QgsGeometry.fromPolygonXY(
+                [[QgsPointXY(float(x), float(y)) for x, y in ring]]))
+            f.setAttributes(list(row))
+            feats.append(f)
+        layer.dataProvider().addFeatures(feats)
+        layer.updateExtents()
+        self._addGeneratedLayer(key, title, layer, source, 'polygon', tomo=True,
+                                field=field, classes=classes, stops=stops,
+                                caption=caption,
+                                style=dict(opacity=0.75, width=0.1, fill=True))
+        self._setVisible(key, True)           # asked for: shown even if hidden before
+        ext = layer.extent()
+        if not self.map_canvas.extent().intersects(ext):
+            ext.scale(1.2)
+            self.map_canvas.setExtent(ext)
+        self.refreshCanvas()
+        self.statusbar.showMessage('%s: %d celulas' % (title, len(feats)), 5000)
+        return len(feats)
+
+    def tomoFKFilter(self):
+        """ SW Tomografia > Filtro f-k do supergather (fk_gui.FKWindow, one
+        window per supergather). """
+        path = self._chooseSupergather(fk_gui.TITLE)
+        if not path:
+            return
+        wins = getattr(self, '_fkWins', {})
+        self._fkWins = wins
+        w = wins.get(path)
+        if w is not None:
+            try:
+                w.show()
+                w.raise_()
+                return
+            except RuntimeError:
+                pass
+        hw, info = self._tomoWaterDepth(path)
+        try:
+            w = fk_gui.FKWindow(self, path, hw)
+        except Exception as e:                       # noqa: BLE001
+            QMessageBox.warning(self, fk_gui.TITLE, "Nao consegui abrir %s:\n%s" % (path, e))
+            return
+        w.e_hw.setToolTip(w.e_hw.toolTip() + '\n' + info)
+        wins[path] = w
+        w.destroyed.connect(lambda *_, p=path: wins.pop(p, None))
+        w.show()
+
+    def _tomoWaterDepth(self, sg_path):
+        """ Median water depth at the nodes of the subarray of a supergather:
+        nearest point (<= 1 km) of the OBN / PRM receivers layer with a depth
+        field. (depth or None, text for the window). """
+        xy = inversion_gui.subarrayXY(os.path.join(os.path.dirname(sg_path),
+                                                   'parametros.txt'))
+        if xy is None:
+            return None, 'lamina: sem as coordenadas dos nodes (confira o valor)'
+        best = None
+        for src in ('obn_receivers', 'prm_receivers'):
+            lay = self.layers.get(src)
+            if lay is None:
+                continue
+            try:
+                pts, _ = self._bathyPoints(src)
+            except Exception:                        # noqa: BLE001
+                continue
+            if not pts:
+                continue
+            P = np.asarray(pts, float)
+            z = []
+            for x, y in zip(*xy):
+                d2 = (P[:, 0] - x) ** 2 + (P[:, 1] - y) ** 2
+                k = int(np.argmin(d2))
+                if d2[k] <= 1e6:
+                    z.append(abs(P[k, 2]))
+            if z and (best is None or len(z) > best[2]):
+                best = (float(np.median(z)), float(np.ptp(z)), len(z), self._title(src))
+        if best is None:
+            return None, ('lamina: camada de receptores com profundidade nao carregada '
+                          '(confira o valor)')
+        return round(best[0]), ('lamina = mediana de %d nodes (%s): %.0f m, variacao %.0f m'
+                                % (best[2], best[3], best[0], best[1]))
 
     def computeVSG(self, data_file=None, fixed_line=None):
         """ Toolbar VSG / Modelagem de Ruido > VSGs por interferometria:
@@ -7783,7 +8125,7 @@ class MainWindow(QMainWindow):
     def _symbolPixmap(self, key, size=16):
         """Preview of the layer's current marker (with its opacity)."""
         st = self.styles[key]
-        if self._geomKind(key) == 'raster':
+        if self._geomKind(key) == 'raster' or self._def(key).get('tomo'):
             return self._rampPixmap(self._def(key)['stops'], size, size,
                                     st['opacity'])
         src = QgsSymbolLayerUtils.symbolPreviewPixmap(self._layerSymbol(key),
@@ -7818,6 +8160,8 @@ class MainWindow(QMainWindow):
     def _countText(self, key):
         """'(n)' features, or the value range for a raster layer."""
         d = self._def(key)
+        if d.get('tomo'):
+            return "(%d celulas)" % self.layers[key].featureCount()
         if self._geomKind(key) == 'raster':
             if d.get('beam'):
                 return "(%.0f a %.0f dB)" % (d['stops'][0][0], d['stops'][-1][0])
@@ -7980,6 +8324,10 @@ class MainWindow(QMainWindow):
         middle / max (m) for a bathymetry raster. """
         d = self._def(key)
         lo, hi = d['stops'][0][0], d['stops'][-1][0]
+        if d.get('tomo'):
+            vals = [lo, (lo + hi) / 2.0, hi]
+            fmt = "%.0f" if max(abs(lo), abs(hi)) >= 100 else "%.1f"
+            return vals, [fmt % v for v in vals], d.get('caption', '')
         if d.get('beam'):
             vals = [v for v in range(int(math.ceil(lo / 5.0)) * 5, int(hi) + 1, 5)]
             return (vals, ["%d" % v for v in vals],
@@ -7999,7 +8347,8 @@ class MainWindow(QMainWindow):
         row_h = max(icon, fm.height()) + 4
         rows = ["%s  %s" % (self._title(k), self._countText(k)) for k in keys]
         bars = {k: self._legendTicks(k) for k in keys
-                if self._geomKind(k) == 'raster' and self._def(k).get('stops')}
+                if (self._geomKind(k) == 'raster' or self._def(k).get('tomo'))
+                and self._def(k).get('stops')}
         bar_block = bar_h + 2 + sfm.height() * 2 + 6     # bar, ticks, caption
         title = "LEGENDA"
         w = max([tfm.width(title) + 24] +

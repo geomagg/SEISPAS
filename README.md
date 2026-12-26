@@ -21,6 +21,11 @@ snapshots e projetos.
 | `map_panels.py` | Caixas flutuantes sobre o mapa (Layer Order e Legenda): mover, esticar, fechar |
 | `vsg_plot.py` | Plotar VSG: indice dos VSGs de `NOISE/VSG/<arquivo>` por fonte virtual (cabecalho `vsg`), janela com o VSG (densidade/wiggle) e a imagem de dispersao D(f, c) por phase-shift stacking, com cortes f_n, alpha_w, c_Sch e aliasing sobrepostos |
 | `nakamura.py` | Nakamura H/V de um OBN 4C (botao **H/V** e Computation > Nakamura H/V): le o `.cseis` 4C (SENSOR 11 hidrofone, 12 Z, 13 crossline, 14 inline; sem SENSOR, chan 1-4), janelas dentro de cada traco (descarta a borda), rejeicao de transientes, Welch + Konno-Ohmachi, H/V (media geometrica +- sigma), P/Z, espectros, f0/A0 com criterios SESAME; PNG/CSV em `NOISE/NAKAMURA` |
+| `tomo.py` / `tomo_gui.py` | SW Tomografia: subarranjos de OBNs, correlacao dos pares (`TOMO/<subarranjo>/pares.cseis`, `supergather.cseis`) e gerenciamento dos subarranjos |
+| `fk_gui.py` | Filtro f-k do supergather (guiada x Scholte) e comparacao das f-c |
+| `inversion_gui.py` / `scholte.py` | Pick da curva de referencia no D(f, c) e inversao 1D de Vs (modo fundamental de Scholte: equacao secular, Levenberg-Marquardt em ln Vs); `inversao_vs.csv` no formato do SeaView |
+| `pairpick.py` / `pairpick_gui.py` | Picks por par: zeros de J0 do espectro cruzado com filtro casado na referencia; `dispersao_pares.txt`, `picks_pares.txt`, `assimetria_pares.txt` |
+| `tomo3d.py` / `tomo3d_gui.py` | Mapas c(x, y, f) por tomografia de raios retos, Vs 1D por celula e `vs_3d.sgy`, `vs_rel_3d.sgy`, `vs_sens_3d.sgy` no formato do SeaView |
 | `map_tool.py` | Ferramentas de mapa reutilizaveis: `ConnectTool` (distancia/azimute), `infoTool` (identificar feicao), `RectSelectTool`/`CircleSelectTool`/`PointPickTool`/`MoveSelectionTool` (prontas para quando o projeto precisar de selecao/edicao de pontos -- nao usadas no template ainda) |
 | `icons.py` / `icons.qrc` | Recursos Qt compilados (icones do menu/toolbar) -- `icons.qrc` e a fonte, `icons.py` e o resultado de `pyrcc5 icons.qrc -o icons.py` |
 | `coppe.png` | Logo COPPE/UFRJ desenhado no canto inferior esquerdo do mapa (compilado no `icons.py`; aparece tambem nos snapshots) |
@@ -180,6 +185,38 @@ na tabela depois do calculo) e abre a janela, um OBN por vez no combo
 No fundo do mar o pico do H/V acompanha o vale do Z (elipticidade da onda
 de interface perto da ressonancia do sedimento); f0 ~ Vs/(4 h_sed) e so
 ordem de grandeza.
+
+## SW Tomografia (menu)
+
+O botao **Tomografia** da barra abre o SeaView (OpenSeaSeis); o menu **SW
+Tomografia** faz a mesma cadeia dentro do SEISPAS, com os arquivos no formato
+do SeaView em `TOMO/<subarranjo>/` (os dois apps leem os arquivos um do outro):
+
+1. Subarranjos de OBNs (espiral de Fibonacci ou manual; Gerenciar subarranjos).
+2. Correlacao dos pares e supergather.
+3. Filtro f-k do supergather: acima da linha f = c k, modos guiados; abaixo,
+   Scholte.
+4. Curva de referencia: picks do modo fundamental no D(f, c), com mutagem
+   opcional (`curva_referencia.txt`).
+5. Inversao 1D da curva de referencia (`inversao_vs.csv`).
+6. Picks por par: zeros de J0 (Ekstrom 2009) com filtro casado na
+   referencia; limites de r/lambda, tolerancia, espacamento e SNR
+   (`dispersao_pares.txt`). Roseta da assimetria causal/acausal: fracao da
+   energia que chega de cada direcao (`assimetria_pares.txt`).
+7. **Mapas c(x, y, f) e Vs 3D:**
+   - Raios retos, modelo suave por frequencia.
+   - L (>= lambda/4) e amplitude escolhidos por validacao cruzada deixando
+     *nodes* de fora (regra de um erro padrao). Frequencia cujo mapa nao preve
+     os pares de fora fica plana e nao entra no Vs.
+   - Modelo medio = `inversao_vs.csv` reajustado a mediana dos pares.
+   - Vs 1D em cada celula (anomalia dos mapas sobre a curva do modelo medio;
+     suavizacao e amortecimento da mudanca), em processos paralelos.
+   - **Salvar SEGY** grava `mapas_velocidade_fase.txt`, `vs_celulas.txt` e os SEG-Y
+     (profundidade; inline/crossline; UTM das celulas).
+   - **Mostrar no mapa:** o mapa c(f) ou a fatia de Vs vira camada de celulas
+     (UTM, girada com a grade) no mapa do SEISPAS, com barra de cor na legenda.
+
+Cada janela tem um botao **Ajuda** com a fisica e os limites do metodo.
 
 ## Persistencia
 

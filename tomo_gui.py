@@ -3,6 +3,7 @@ on the map and the correlation of every pair with the supergather. The
 calculations are in tomo.py; the files are the ones the SeaView 'SW
 Tomografia' reads for its next steps (pick, QC, section, maps)."""
 import os
+import shutil
 import time
 
 import numpy as np
@@ -70,7 +71,7 @@ class SubarrayWindow(QDialog):
         r.addWidget(self.combo)
         for txt, fn in (('Novo', self.newSub), ('Renomear...', self.renameSub),
                         ('Cor...', self.colorSub), ('Esvaziar', self.clearSub),
-                        ('Apagar', self.deleteSub)):
+                        ('Apagar', self.deleteSub), ('Gerenciar...', self.manage)):
             b = QPushButton(txt)
             b.clicked.connect(fn)
             r.addWidget(b)
@@ -234,6 +235,14 @@ class SubarrayWindow(QDialog):
         del self.subs[self.cur]
         self._setDirty()
         self._fillCombo(min(self.cur, len(self.subs) - 1))
+
+    def manage(self):
+        """ Gerenciar: delete several subarrays at once and, if asked, their
+        result folders (TOMO/<name>). """
+        if not self.subs and not self.file:
+            QMessageBox.information(self, 'SW Tomografia', 'Nenhum subarranjo aberto.')
+            return
+        ManageDialog(self).exec_()
 
     def _fillCombo(self, idx):
         self._sync = True
@@ -628,3 +637,218 @@ class XcorrDialog(QDialog):
         if box.clickedButton() is sv:
             self.mw._openSeaView(os.path.join(out, 'supergather.cseis'))
         self.accept()
+
+
+def _dirSize(path):
+    tot = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                tot += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return tot
+
+
+def _human(n):
+    for u in ('B', 'kB', 'MB', 'GB'):
+        if n < 1024 or u == 'GB':
+            return ('%.0f %s' if u in ('B', 'kB') else '%.1f %s') % (n, u)
+        n /= 1024.0
+
+
+# files a correlation run writes in TOMO/<name> (the .tmp.npy only while it runs)
+RESULT_FILES = {'pares.cseis', 'pares_soma.cseis', 'supergather.cseis', 'pares.txt',
+                '.pares_two.tmp.npy', '.pares_sym.tmp.npy'}
+
+
+def resultInfo(tomo_dir, name, sub_file):
+    """ Result folder TOMO/<name> of a subarray: dict(path, exists, mine
+    (parametros.txt says this subarray of this file), owner (its subarray
+    file), size, date, inv (has inversao_vs.csv)). Only 'mine' folders may
+    be deleted from here. """
+    path = os.path.join(tomo_dir, name)
+    d = dict(path=path, exists=os.path.isdir(path), mine=False, owner='', size=0,
+             date='', inv=False, incomplete=False)
+    if not d['exists']:
+        return d
+    par = {}
+    try:
+        with open(os.path.join(path, 'parametros.txt'), encoding='utf-8') as fh:
+            for ln in fh:
+                k, _, v = ln.rstrip('\n').partition('\t')
+                par.setdefault(k, v)
+    except OSError:
+        pass
+    d['owner'] = par.get('arquivo_subarranjos', '')
+    d['mine'] = (par.get('subarranjo') == name and bool(sub_file) and bool(d['owner']) and
+                 os.path.abspath(d['owner']) == os.path.abspath(sub_file))
+    if not par:
+        # interrupted run (parametros.txt is written last): deletable only if
+        # it holds nothing but the files of a correlation
+        files = set(os.listdir(path))
+        d['incomplete'] = d['mine'] = bool(files) and files <= RESULT_FILES and \
+            'supergather.cseis' not in files
+    d['size'] = _dirSize(path)
+    f = os.path.join(path, 'supergather.cseis')
+    if os.path.isfile(f):
+        d['date'] = time.strftime('%d/%m/%Y %H:%M', time.localtime(os.path.getmtime(f)))
+    d['inv'] = os.path.isfile(os.path.join(path, 'inversao_vs.csv'))
+    return d
+
+
+class ManageDialog(QDialog):
+    """ Subarranjos > Gerenciar: every subarray of the open file with its
+    correlation results; mark and delete several at once (from the file and,
+    optionally, their TOMO/<name> folders). Also the orphan result folders of
+    this file (subarray already deleted). A folder is deleted only when its
+    parametros.txt names this subarray AND this subarray file. """
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle('SW Tomografia -- gerenciar subarranjos')
+        self.tdir = tomo.tomoDir(win.folder.text().strip()) if win.folder.text().strip() else ''
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel('Arquivo: <b>%s</b><br>Resultados em: %s' % (
+            win.file or '(nao salvo)', self.tdir or '?')))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(['Subarranjo', 'Nodes', 'Correlacao (TOMO/<nome>)',
+                                              'Tamanho', 'Inversao'])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        for c in (0, 1, 3, 4):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        v.addWidget(self.table, 1)
+        r = QHBoxLayout()
+        for txt, fn in (('Marcar todos', lambda: self._mark(lambda i: True)),
+                        ('Nenhum', lambda: self._mark(lambda i: False)),
+                        ('Sem correlacao', lambda: self._mark(lambda i: not i['res']['exists'])),
+                        ('Correlacionados', lambda: self._mark(lambda i: i['res']['exists']))):
+            b = QPushButton(txt)
+            b.clicked.connect(fn)
+            r.addWidget(b)
+        r.addStretch(1)
+        v.addLayout(r)
+        self.cb_res = QCheckBox('apagar tambem as pastas de resultado (correlacao, supergather, '
+                                'inversao) dos marcados')
+        v.addWidget(self.cb_res)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        v.addWidget(self.info)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        self.b_del = bb.addButton('Apagar marcados...', QDialogButtonBox.ActionRole)
+        self.b_del.clicked.connect(self.deleteMarked)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.resize(820, 520)
+        self._fill()
+
+    def _fill(self):
+        win = self.win
+        self.items = []
+        for s in win.subs:
+            res = resultInfo(self.tdir, s['name'], win.file) if self.tdir else \
+                dict(exists=False, mine=False, owner='', size=0, date='', inv=False, path='')
+            self.items.append(dict(kind='sub', name=s['name'], sub=s, res=res))
+        # orphan result folders of this file (their subarray no longer in it)
+        names = {s['name'] for s in win.subs}
+        if self.tdir and os.path.isdir(self.tdir) and win.file:
+            for d in sorted(os.listdir(self.tdir)):
+                if d in names or not os.path.isdir(os.path.join(self.tdir, d)):
+                    continue
+                res = resultInfo(self.tdir, d, win.file)
+                if res['mine'] and not res['incomplete']:
+                    self.items.append(dict(kind='orphan', name=d, sub=None, res=res))
+        self.table.setRowCount(len(self.items))
+        for r, it in enumerate(self.items):
+            res = it['res']
+            c0 = QTableWidgetItem(it['name'])
+            c0.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            c0.setCheckState(Qt.Unchecked)
+            if it['sub'] is not None:
+                c0.setData(Qt.DecorationRole, QColor(it['sub']['color']))
+            nodes = str(len(it['sub']['keys'])) if it['sub'] is not None else '-'
+            if not res['exists']:
+                corr = '-'
+            elif it['kind'] == 'orphan':
+                corr = 'pasta orfa: o subarranjo ja saiu do arquivo (%s)' % (res['date'] or 'sem supergather')
+            elif res['incomplete']:
+                corr = 'incompleta: correlacao interrompida (sem supergather)'
+            elif res['mine']:
+                corr = res['date'] or 'pasta sem supergather'
+            else:
+                corr = ('de outro arquivo (%s): nao sera apagada' % os.path.basename(res['owner'])
+                        if res['owner'] else 'sem parametros.txt e com outros arquivos: nao '
+                        'sera apagada')
+            vals = [nodes, corr, _human(res['size']) if res['exists'] else '',
+                    'sim' if res['inv'] else '']
+            self.table.setItem(r, 0, c0)
+            for c, t in enumerate(vals, 1):
+                cell = QTableWidgetItem(t)
+                if it['kind'] == 'orphan' or (res['exists'] and not res['mine']):
+                    cell.setForeground(QColor('#8a5a00'))
+                self.table.setItem(r, c, cell)
+        tot = sum(i['res']['size'] for i in self.items if i['res']['mine'])
+        no = sum(1 for i in self.items if i['res']['exists'] and not i['res']['mine'])
+        self.info.setText('%d subarranjo(s), %d pasta(s) orfa(s); resultados deste arquivo: %s.%s' % (
+            len(self.win.subs), sum(1 for i in self.items if i['kind'] == 'orphan'), _human(tot),
+            ('  %d pasta(s) com o mesmo nome sao de outro arquivo de subarranjos e ficam '
+             'como estao.' % no) if no else ''))
+
+    def _mark(self, pred):
+        for r, it in enumerate(self.items):
+            self.table.item(r, 0).setCheckState(Qt.Checked if pred(it) else Qt.Unchecked)
+
+    def deleteMarked(self):
+        marked = [it for r, it in enumerate(self.items)
+                  if self.table.item(r, 0).checkState() == Qt.Checked]
+        if not marked:
+            QMessageBox.information(self, 'SW Tomografia', 'Marque o que deseja apagar.')
+            return
+        subs = [it for it in marked if it['kind'] == 'sub']
+        orphans = [it for it in marked if it['kind'] == 'orphan']
+        dirs = [it for it in orphans]
+        if self.cb_res.isChecked():
+            dirs += [it for it in subs if it['res']['exists'] and it['res']['mine']]
+        kept = [it for it in subs if self.cb_res.isChecked() and it['res']['exists']
+                and not it['res']['mine']]
+        lines = []
+        if subs:
+            lines.append('Tirar do arquivo %d subarranjo(s): %s' % (
+                len(subs), ', '.join(it['name'] for it in subs)))
+        if dirs:
+            lines.append('Apagar %d pasta(s) de resultado (%s):\n  %s' % (
+                len(dirs), _human(sum(it['res']['size'] for it in dirs)),
+                '\n  '.join(it['res']['path'] for it in dirs)))
+        elif subs and not self.cb_res.isChecked() and any(it['res']['exists'] for it in subs):
+            lines.append('As pastas de resultado ficam (marque "apagar tambem as pastas" para '
+                         'apaga-las).')
+        if kept:
+            lines.append('Ficam (sao de outro arquivo de subarranjos): %s' % ', '.join(
+                it['name'] for it in kept))
+        if QMessageBox.question(self, 'SW Tomografia', '\n\n'.join(lines) +
+                                '\n\nIsso nao pode ser desfeito. Continuar?') != QMessageBox.Yes:
+            return
+        errs = []
+        for it in dirs:
+            try:
+                shutil.rmtree(it['res']['path'])
+            except OSError as e:
+                errs.append('%s: %s' % (it['res']['path'], e))
+        if subs:
+            gone = {id(it['sub']) for it in subs}
+            win = self.win
+            cur = win.subs[win.cur]['name'] if 0 <= win.cur < len(win.subs) else None
+            win.subs = [s for s in win.subs if id(s) not in gone]
+            win._setDirty()
+            names = [s['name'] for s in win.subs]
+            win._fillCombo(names.index(cur) if cur in names else 0)
+            if win.file:
+                win.save()
+        if errs:
+            QMessageBox.warning(self, 'SW Tomografia', 'Nao foi possivel apagar:\n' + '\n'.join(errs))
+        self._fill()
