@@ -1,4 +1,4 @@
-""" Scholte-wave dispersion and Vs inversion for the SW Tomografia.
+""" Scholte-wave dispersion and Vs inversion for the SW Inversion.
 
 Forward problem: phase velocity c(f) of the fundamental Scholte mode of a 1-D
 model (water column with a free surface, elastic layers, half-space).

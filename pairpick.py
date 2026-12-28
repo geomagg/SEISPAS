@@ -1,5 +1,5 @@
 """
-Per-pair phase-velocity picks of the Scholte fundamental mode (SW Tomografia,
+Per-pair phase-velocity picks of the Scholte fundamental mode (SW Inversion,
 after the reference curve and its 1D inversion).
 
 Physics (diffuse field; Aki 1957, Ekstrom et al. 2009):
@@ -31,7 +31,7 @@ Limits:
     (< 0.5 U / 2r) are noise, and n must grow from one crossing to the next:
     both are rejected (on S1 the spacing peaks at 1.0 U / 2r, 3 % below 0.5).
 
-Output files (same layout as the SeaView SW Tomografia, so both read them):
+Output files (same layout as the SeaView SW Inversion, so both read them):
   picks_pares.txt, dispersao_pares.txt, assimetria_pares.txt.
 """
 
@@ -195,9 +195,12 @@ def loadPairs(folder):
     def col(name, default=0.0):
         return np.asarray(h[name], float) if name in h else np.full(n, default)
     r = col('offset')
-    if not (r > 0).all():
+    zero = ~(r > 0)
+    if zero.all():
         raise ValueError('%s: cabecalho offset (distancia do par) ausente ou zero' % path)
-    return dict(path=path, tr=tr, fs=float(fs), nl=(ns - 1) // 2, n=n, r=r,
+    # r = 0: two nodes at the same position (on LIBRA, a line file that is a
+    # copy of another): no dispersion there, the pair is left out
+    return dict(path=path, tr=tr, fs=float(fs), nl=(ns - 1) // 2, n=n, r=r, zero=zero,
                 azim=col('azim'), trc=col('trcno', 0).astype(int) if 'trcno' in h
                 else np.arange(1, n + 1),
                 la=col('line_a').astype(int), ra=col('rcv_a').astype(int),
@@ -352,6 +355,8 @@ def pickAll(D, ref, p, progress=None, chunk=400):
         asym[c0:c1] = sp['asym']
         R = sp['S'].real[:, st.band]
         for j in range(c1 - c0):
+            if not r[j] > 0:                       # same position: no J0 zeros
+                continue
             fc, c, cr, nn, rl = st.crossings(R[j], r[j])
             m = len(fc)
             if m:
@@ -367,7 +372,7 @@ def pickAll(D, ref, p, progress=None, chunk=400):
         if progress is not None and progress(c1, n) is False:
             return None
     pk = {k: (np.concatenate(v) if v else np.zeros(0)) for k, v in cols.items()}
-    res = dict(snr=snr, asym=asym, ref=ref, p=dict(p), n=n,
+    res = dict(snr=snr, asym=asym, ref=ref, p=dict(p), n=n, zero=D.get('zero'),
                pk_pair=pk['pair'].astype(int), pk_f=pk['f'], pk_c=pk['c'],
                pk_cref=pk['cref'], pk_n=pk['n'].astype(int), pk_rl=pk['rl'],
                pk_close=pk['close'].astype(bool), pk_seq=pk['seq'].astype(bool),
@@ -397,6 +402,8 @@ def classify(res, p):
     np.add.at(acc, res['pk_pair'], code == OK)
     status = np.where(~good, 'SNR', np.where(inr == 0, 'sem_cruzamentos',
                       np.where(acc == 0, 'longe_da_referência', 'ok')))
+    if res.get('zero') is not None:
+        status = np.where(res['zero'], 'sem_cruzamentos', status)
     res['status'] = status
     res['n_acc'] = np.where(good, acc, 0)
     res['p'] = dict(res['p'], tol=p['tol'], rl_min=p['rl_min'], rl_max=p['rl_max'],
@@ -494,6 +501,21 @@ def pairDetail(D, k, ref, p):
     return dict(lag=lag, bp=sp['bp'][0], filt=sp['filt'][0], f=fb, reS=x,
                 j0=j0(2 * np.pi * fb * r[0] / cr), snr=float(sp['snr'][0]),
                 asym=float(sp['asym'][0]), win=(float(lo[0]), float(hi[0])))
+
+
+def zeroPairsText(D, nmax=4):
+    """ Warning for the pairs at distance 0 (nodes at the same position), or
+    '' """
+    z = D.get('zero')
+    if z is None or not z.any():
+        return ''
+    k = np.flatnonzero(z)
+    names = ', '.join('%d/%d = %d/%d' % (D['la'][i], D['ra'][i], D['lb'][i], D['rb'][i])
+                      for i in k[:nmax])
+    return ('%d pares com distancia 0 ficaram de fora: nodes na mesma posicao (%s%s). Se for o '
+            'mesmo dado (arquivo de linha copiado de outra), refaca o subarranjo sem uma das '
+            'linhas: os pares dela com os outros nodes entram em dobro.'
+            % (len(k), names, ', ...' if len(k) > nmax else ''))
 
 
 def statusCounts(res):

@@ -1,8 +1,8 @@
 """
-SW Tomografia, after the per-pair picks: phase-velocity maps c(x, y, f) by
+SW Inversion, after the per-pair picks: phase-velocity maps c(x, y, f) by
 straight-ray tomography of the pair velocities, then Vs(x, y, z) by a 1D
 inversion in every cell (scholte.py), written as SEG-Y in the layout of the
-SeaView SW Tomografia (vs_3d.sgy, vs_rel_3d.sgy, vs_sens_3d.sgy).
+SeaView SW Inversion (vs_3d.sgy, vs_rel_3d.sgy, vs_sens_3d.sgy).
 
 Maps (one per frequency of dispersao_pares.txt):
   Data d_i = c0 / c_i - 1 (relative slowness of pair i; c0 = median of the

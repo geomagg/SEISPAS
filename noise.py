@@ -1739,7 +1739,9 @@ def cseisRecordPlan(path):
     """ The continuous files a .cseis in records becomes: list of dicts
     sensor (SENSOR code, 0 = no SENSOR header), line (first 4 digits of the
     receiver id: the cable), out (<name>_<sensor>_L<line>.cseis beside
-    it in a LINHAS folder; DATA/BRUTO/x.cseis -> DATA/LINHAS/) -- one per sensor (calibration excluded) and cable, sensors in
+    it in a LINHAS folder; DATA/BRUTO/x.cseis -> DATA/LINHAS/<ANO-DIA-HORA-
+    MIN-SEG>/, the start of the data, julian day; DATA/LINHAS/ when the
+    headers carry no time) -- one per sensor (calibration excluded) and cable, sensors in
     code order (hydrophone first), cables in order. """
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -1753,6 +1755,10 @@ def cseisRecordPlan(path):
     if os.path.basename(folder).upper() == RAW_DIR:     # DATA/BRUTO -> DATA
         folder = os.path.dirname(folder)
     folder = os.path.join(folder, LINES_DIR)            # DATA -> DATA/LINHAS
+    t0, _ = traceStartTimes(h)
+    if t0 is not None and np.min(t0) > 0:               # -> LINHAS/<ANO-DIA-HORA-MIN-SEG>
+        folder = os.path.join(folder, time.strftime('%Y-%j-%H-%M-%S',
+                                                    time.gmtime(int(np.min(t0)))))
     base = os.path.join(folder, os.path.splitext(name)[0])
     plan = []
     for c in codes:

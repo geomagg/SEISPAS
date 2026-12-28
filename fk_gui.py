@@ -1,5 +1,5 @@
-"""SW Tomografia > Filtro f-k do supergather (guiada x Scholte) and
-SW Tomografia > Comparar f-c (sem filtro, Scholte e guiada).
+"""SW Inversion > Filtro f-k do supergather (guiada x Scholte) and
+SW Inversion > Comparar f-c (sem filtro, Scholte e guiada).
 
 Physics of the split: the guided (acoustic) modes of the water layer have
 phase velocity between the water Vp and the Vp of the sea floor (c > c_w),
@@ -84,11 +84,14 @@ guiado. Classes de offset vazias ficam vazias nas duas saidas.</li>
 <li><b>Saida</b> (botao <i>Salvar filtrados</i>), na pasta do subarranjo:
 <code>supergather_scholte.cseis</code>, <code>supergather_guiada.cseis</code>
 (mesmos cabecalhos do supergather) e <code>fk_filtro.txt</code> (parametros;
-ao reabrir a janela eles voltam).</li>
-<li><b>Comparar f-c</b> (botao azul, ao lado do verde): D(f, c) por phase-shift
+ao reabrir a janela eles voltam). O botao verde esta nas tres janelas (f-k,
+sismogramas e Comparar f-c). A curva de referencia e a inversao leem os arquivos
+salvos: ao fechar com a linha mudada, ou com filtrados mais velhos que o
+supergather (nova correlacao), a janela pergunta se salva.</li>
+<li><b>Comparar f-c</b> (botao azul): D(f, c) por phase-shift
 (Park et al. 1998) do supergather sem filtro, da guiada e da Scholte com a linha
 atual (nao precisa salvar antes), lado a lado, com a mesma banda e as mesmas
-referencias. Pelo menu SW Tomografia, a comparacao usa os arquivos salvos.</li>
+referencias. Pelo menu SW Inversion, a comparacao usa os arquivos salvos.</li>
 <li><b>Fonte</b>: o campo <i>fonte</i> muda o tamanho do texto dos graficos das
 tres janelas e fica gravado nas preferencias.</li>
 </ul>
@@ -365,6 +368,34 @@ def readFilterFile(folder):
     return p
 
 
+def staleFiltered(folder, base=None):
+    """ '' if the saved filtered supergathers (Scholte, guided) of the folder
+    are not older than the supergather (base, default supergather.cseis),
+    else the warning: the f-k filter was not saved after the supergather was
+    recomputed, so the next steps would read a filter of an older one """
+    base = base or os.path.join(folder, 'supergather.cseis')
+    if not os.path.isfile(base):
+        return ''
+    t0 = os.path.getmtime(base)
+    old = [f for f in (OUT_SCH, OUT_GUI) if os.path.isfile(os.path.join(folder, f))
+           and os.path.getmtime(os.path.join(folder, f)) < t0]
+    if not old:
+        return ''
+    t1 = min(os.path.getmtime(os.path.join(folder, f)) for f in old)
+    return ('%s %s em %s, antes do %s atual (%s): filtro de um supergather '
+            'anterior.' % (' e '.join(old), 'salvo' if len(old) == 1 else 'salvos',
+                           time.strftime('%d/%m %H:%M', time.localtime(t1)),
+                         os.path.basename(base),
+                         time.strftime('%d/%m %H:%M', time.localtime(t0))))
+
+
+def _filterSig(mode, ccut, taper, f1, hw, aw, vpb, pts):
+    """ What decides the filter, rounded as fk_filtro.txt writes it """
+    line = tuple((round(1000 * k, 5), round(f, 4)) for k, f in sorted(pts, key=lambda q: q[1]))
+    return (mode, round(ccut, 3), round(taper, 3), None if f1 is None else round(f1, 4),
+            round(hw, 3), round(aw, 3), round(vpb, 3), line if mode == 'linha' else ())
+
+
 # ---------------------------------------------------------------- filter window
 class FKWindow(QWidget):
     """ Supergather -> f-k -> line (picked here) -> button -> guided (above)
@@ -383,7 +414,13 @@ class FKWindow(QWidget):
         if water_depth:
             self.p['hw'] = float(water_depth)
         old = readFilterFile(self.folder)
+        saved = None                                      # filter of the saved files
         if old and os.path.abspath(old.get('supergather') or '') == self.path:
+            try:
+                saved = _filterSig(old['mode'], old['ccut'], old['taper'], old.get('f1'),
+                                   old['hw'], old['aw'], old['vpb'], old['pts'])
+            except KeyError:
+                pass
             self.pts = old.pop('pts', [])
             old.pop('supergather', None)
             self.p.update(old)
@@ -401,8 +438,12 @@ class FKWindow(QWidget):
         self.cmpWin = None
         self._build()
         self.refresh()
+        stale = staleFiltered(self.folder, self.path)
+        have = all(os.path.isfile(os.path.join(self.folder, f)) for f in (OUT_SCH, OUT_GUI))
+        self._saved = saved if (have and not stale) else None
         self._msg('Escolha a linha no f-k (guiada acima, Scholte abaixo) e clique em '
-                  '"Filtrar e mostrar sismogramas".')
+                  '"Filtrar e mostrar sismogramas"; depois "Salvar filtrados".' +
+                  (' Atencao: %s' % stale if stale else ''))
 
     def _edit(self, v, chars=7, tip=None):
         e = numField('' if v is None else ('%g' % v), chars, tip)
@@ -479,7 +520,7 @@ class FKWindow(QWidget):
         self.b_filter = QPushButton('Filtrar e mostrar sismogramas')
         self.b_filter.setToolTip('Aplica a linha ao supergather e mostra, em outra janela, '
                                  'o sem filtro, a guiada (acima da linha) e a Scholte (abaixo)')
-        self.b_filter.setStyleSheet(BTN_GREEN)
+        self.b_filter.setStyleSheet(BTN_BLUE)
         self.b_filter.clicked.connect(self.filter)
         r.addWidget(self.b_filter)
         self.b_cmp = QPushButton('Comparar f-c')
@@ -490,14 +531,16 @@ class FKWindow(QWidget):
         r.addWidget(self.b_cmp)
         r.addSpacing(16)
         for text, slot, tip in (
-                ('Salvar filtrados', self.save, 'Grava %s, %s e %s com a linha atual'
-                 % (OUT_GUI, OUT_SCH, PAR_FILE)),
+                ('Salvar filtrados', self.save, 'Grava %s, %s e %s com a linha atual: a curva '
+                 'de referencia e a inversao leem estes arquivos' % (OUT_GUI, OUT_SCH, PAR_FILE)),
                 ('Salvar PNG...', self.savePng, 'Figura do f-k'),
                 ('Ajuda', self.help, None)):
             b = QPushButton(text)
             b.clicked.connect(slot)
             if tip:
                 b.setToolTip(tip)
+            if slot == self.save:
+                b.setStyleSheet(BTN_GREEN)
             r.addWidget(b)
         r.addStretch(1)
         lay.addLayout(r)
@@ -534,8 +577,8 @@ class FKWindow(QWidget):
             return 0.0, 'sem modo guiado (Vp fundo <= Vp agua): sem regra de f'
         return cut[0], 'f < %.3f Hz (1o corte): tudo Scholte' % cut[0]
 
-    def _readFields(self):
-        """ Fields -> self.p, self.f1; False (with a warning) if invalid """
+    def _readFields(self, quiet=False):
+        """ Fields -> self.p, self.f1; False (with a warning unless quiet) if invalid """
         try:
             p = self.p
             p['ccut'] = _f(self.e_c, 'c')
@@ -555,9 +598,27 @@ class FKWindow(QWidget):
                 else None
             self.f1, self.f1_txt = self._f1()
         except ValueError as e:
-            QMessageBox.warning(self, TITLE, str(e))
+            if not quiet:
+                QMessageBox.warning(self, TITLE, str(e))
             return False
         return True
+
+    def _sig(self):
+        p = self.p
+        return _filterSig(p['mode'], p['ccut'], p['taper'], p['f1'], p['hw'], p['aw'],
+                          p['vpb'], self.pts)
+
+    def _unsaved(self):
+        """ Why the saved filtered supergathers are not those of the current
+        line ('' if they are) """
+        if not all(os.path.isfile(os.path.join(self.folder, f)) for f in (OUT_SCH, OUT_GUI)):
+            return 'Os supergathers filtrados (%s, %s) nao foram salvos.' % (OUT_SCH, OUT_GUI)
+        stale = staleFiltered(self.folder, self.path)
+        if stale:
+            return stale
+        if self._saved is None or not self._readFields(quiet=True) or self._sig() != self._saved:
+            return 'A linha mudou desde o ultimo "Salvar filtrados".'
+        return ''
 
     def refresh(self):
         """ Redraws the f-k and the line (no filtering: that is the button) """
@@ -750,9 +811,11 @@ class FKWindow(QWidget):
                 pass
 
     # ------------------------------------------------------------ files
-    def save(self):
+    def save(self, quiet=False):
+        """ Writes the filtered supergathers and fk_filtro.txt; True if saved.
+        A box confirms it unless quiet """
         if not self._readFields():
-            return
+            return False
         self._draw()
         self._split()
         h = self.d['headers']
@@ -783,12 +846,30 @@ class FKWindow(QWidget):
                     fh.write('%s\t%s\n' % (k, v))
         except OSError as e:
             QMessageBox.warning(self, TITLE, str(e))
-            return
+            return False
+        self._saved = self._sig()
         self._saveCfg()
         if self._seisOpen():
             self.seisWin.showResult()
         self._msg('Salvos em %s: %s, %s e %s (%s). Use "Comparar f-c..." para ver D(f, c) '
                   'dos tres.' % (self.folder, OUT_GUI, OUT_SCH, PAR_FILE, self.desc))
+        upd = False
+        w = getattr(self.mw, '_pickWins', {}).get(self.folder)
+        if w is not None:
+            try:
+                upd = w.reloadData()
+            except RuntimeError:
+                pass
+        if not quiet:
+            QMessageBox.information(self, TITLE, (
+                'Supergathers filtrados salvos as %s em %s\n\n%s (Scholte, %.0f %% da energia)\n'
+                '%s (guiada, %.0f %%)\n%s (%s)\n\nProximo passo: Curva de referencia, '
+                'Calcular f-c e refazer os picks.%s' % (
+                    time.strftime('%H:%M:%S'), self.folder, OUT_SCH, 100 * self.e_sch, OUT_GUI,
+                    100 * self.e_gui, PAR_FILE, self.desc,
+                    '\n\nA janela da Curva de referencia aberta recalculou o D(f, c) com o filtro '
+                    'novo.' if upd else '')))
+        return True
 
     def compare(self):
         """ D(f, c) of the supergather and of its two parts with the current
@@ -811,7 +892,7 @@ class FKWindow(QWidget):
                 return
         except RuntimeError:
             pass
-        self.cmpWin = CompareWindow(self.mw, self.path, parts, fpar)
+        self.cmpWin = CompareWindow(self.mw, self.path, parts, fpar, fkw=self)
         self.cmpWin.show()
 
     def savePng(self):
@@ -836,6 +917,18 @@ class FKWindow(QWidget):
         cfg['fk'] = dict(cfg.get('fk', {}), **q)
 
     def closeEvent(self, ev):
+        why = self._unsaved()
+        if why:
+            r = QMessageBox.question(self, TITLE, '%s A curva de referencia e a inversao leem '
+                                     'os filtrados salvos. Salvar os filtrados com a linha atual '
+                                     'antes de fechar?' % why,
+                                     QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+            if r == QMessageBox.Cancel:
+                ev.ignore()
+                return
+            if r == QMessageBox.Save and not self.save(quiet=True):
+                ev.ignore()
+                return
         self._saveCfg()
         for w in (self.seisWin, self.cmpWin):
             try:
@@ -878,6 +971,8 @@ class SeisWindow(QWidget):
         for text, slot in (('Salvar filtrados', fkw.save), ('Salvar PNG...', self.savePng)):
             b = QPushButton(text)
             b.clicked.connect(slot)
+            if slot == fkw.save:
+                b.setStyleSheet(BTN_GREEN)
             r.addWidget(b)
         r.addStretch(1)
         lay.addLayout(r)
@@ -975,9 +1070,10 @@ class CompareWindow(QWidget):
     by side: the current filter of the f-k window (parts, fpar) or, from the
     menu, the files saved by it. """
 
-    def __init__(self, mw, path, parts=None, fpar=None):
+    def __init__(self, mw, path, parts=None, fpar=None, fkw=None):
         super().__init__(None, Qt.Window)
         self.mw = mw
+        self.fkw = fkw
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.folder = os.path.dirname(os.path.abspath(path))
         self.sub = os.path.basename(self.folder)
@@ -992,8 +1088,10 @@ class CompareWindow(QWidget):
         except (KeyError, ValueError):
             pass
         self.missing = []
+        self.stale = ''
         if parts is None:
             parts, fpar = self._readFiles(path)
+            self.stale = staleFiltered(self.folder)
         self.setWindowTitle('%s -- %s' % (TITLE_CMP, self.folder))
         self.fc = []
         self._build()
@@ -1053,6 +1151,14 @@ class CompareWindow(QWidget):
                            ('Ajuda', lambda: _help(self, TITLE_CMP, HELP))):
             b = QPushButton(text)
             b.clicked.connect(slot)
+            r.addWidget(b)
+        if self.fkw is not None:
+            b = QPushButton('Salvar filtrados')
+            b.setStyleSheet(BTN_GREEN)
+            b.setToolTip('Grava %s, %s e %s com a linha atual do Filtro f-k: a curva de '
+                         'referencia e a inversao leem estes arquivos' % (OUT_GUI, OUT_SCH,
+                                                                          PAR_FILE))
+            b.clicked.connect(self.fkw.save)
             r.addWidget(b)
         r.addStretch(1)
         lay.addLayout(r)
@@ -1140,6 +1246,9 @@ class CompareWindow(QWidget):
         if self.missing:
             self.status.setText('Sem %s: abra o Filtro f-k, escolha a linha e salve os '
                                 'filtrados.' % ', '.join(self.missing))
+        elif self.stale:
+            self.status.setText("<font color='#c00000'>%s Abra o Filtro f-k e clique em "
+                                "\"Salvar filtrados\".</font>" % self.stale)
         else:
             self.status.setText('Mesma banda, offsets e normalizacao (so fase, por frequencia) '
                                 'nos tres. Pique o modo fundamental na janela de inversao.')

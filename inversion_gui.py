@@ -1,4 +1,4 @@
-"""SW Tomografia, two steps of the 1D reference model of a subarray:
+"""SW Inversion, two steps of the 1D reference model of a subarray:
 
 1. Curva de dispersao de referencia (PickWindow): the supergather (without
    filter, or the Scholte / guided part of the f-k filter), an optional mute
@@ -7,7 +7,7 @@
    TOMO/<subarray>/curva_referencia.txt (+ curva_referencia_fc.npz, the image).
 2. Inversao 1D da curva de referencia (InversionWindow): that curve inverted
    for Vs per layer (scholte.py; Vp, density and thicknesses fixed) ->
-   TOMO/<subarray>/inversao_vs.csv, the same file the SeaView 'SW Tomografia'
+   TOMO/<subarray>/inversao_vs.csv, the same file the SeaView 'SW Inversion'
    writes and reads (both programs read each other's).
 
 Physics of the mute: in the supergather the guided modes of the water layer
@@ -78,6 +78,10 @@ no cursor, e o zoom fica enquanto voce pica. Referencias: <i>lambda = 2 dx</i>
 (abaixo dela ha aliasing espacial), <i>lambda = abertura</i> (acima dela o arranjo
 e curto demais para separar velocidades), a velocidade da agua, os modos guiados
 de Pekeris e a linha do filtro f-k.</li>
+<li>Uma linha vermelha avisa quando os picks na tela vieram de um D(f, c) anterior
+ao supergather atual (curva antiga ou filtro salvo de novo): limpe e repique.
+<b>Salvar curva</b> confirma numa caixa (picks, banda, hora) e atualiza a janela
+Inversao 1D aberta.</li>
 <li><b>Salvar curva</b> grava <code>curva_referencia.txt</code> (picks, supergather
 usado, banda e mutagem) e a imagem D(f, c) (<code>curva_referencia_fc.npz</code>,
 fundo do grafico da inversao). <b>Inversao 1D</b> salva a curva e abre a inversao.</li>
@@ -90,9 +94,10 @@ HELP = """
 <h3>Inversao 1D da curva de referencia</h3>
 <p>Inverte a curva de dispersao de referencia (picks do modo fundamental de
 Scholte, <code>curva_referencia.txt</code>) para Vs por camada. Vp, densidade e
-espessuras ficam fixos. O resultado (<code>inversao_vs.csv</code>) e o modelo 1D
-de referencia da tomografia; o arquivo e o mesmo do SeaView, e os dois programas
-leem um o do outro.</p>
+espessuras ficam fixos. O resultado (<code>inversao_vs.csv</code>, botao verde
+<b>Salvar Vs(z)</b>, que confirma numa caixa) e o modelo 1D de referencia da
+tomografia; o arquivo e o mesmo do SeaView, e os dois programas leem um o do
+outro. Ao fechar com uma inversao nao salva, a janela pergunta.</p>
 <ol>
 <li><b>Curva</b>: lida da pasta do subarranjo ao abrir (ou com <i>Recarregar
 curva</i>); os picks sao editados na janela <i>Curva de dispersao de
@@ -347,8 +352,11 @@ class PickWindow(QWidget):
         self.dirty = False
         picks, meta = readCurve(self.folder)
         start = None
+        self.picks_old = None              # (date, mtime) of the curve the picks came from
         if picks is not None:
             self.picks = picks
+            cp = os.path.join(self.folder, CURVE_FILE)
+            self.picks_old = (meta.get('data', ''), os.path.getmtime(cp))
             start = meta.get('tipo', '').split('\t')[0] or None
             self._metaToParams(meta)
         keys = [k for k, _, _ in self.vars]
@@ -508,6 +516,12 @@ class PickWindow(QWidget):
         r.addStretch(1)
         lay.addLayout(r)
 
+        self.l_stale = QLabel()
+        self.l_stale.setWordWrap(True)
+        self.l_stale.setStyleSheet('color: #c00000; font-weight: bold')
+        lay.addWidget(self.l_stale)
+        self._checkStale()
+
         self.fig = Figure(figsize=(14, 7), layout='constrained')
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -525,6 +539,18 @@ class PickWindow(QWidget):
         self.resize(1500, 900)
         fk_gui._tall(self, 0.96, 0.92, 3000)
 
+    def _checkStale(self):
+        """ Red line when the f-k filtered supergather in use is older than the
+        supergather (the filter was not saved after a new correlation) """
+        txt = fk_gui.staleFiltered(self.folder) if self.var in ('scholte', 'guiada') else ''
+        if txt:
+            txt = 'Atencao: %s Refaca o Filtro f-k e clique em "Salvar filtrados" antes de ' \
+                  'picar.' % txt
+        elif hasattr(self, 'picks_old') and self._oldPicks():
+            txt = 'Atencao: %s' % self._oldPicks()
+        self.l_stale.setText(txt)
+        self.l_stale.setVisible(bool(txt))
+
     def _varChanged(self, _=0):
         self.var = self.cb_var.currentData()
         try:
@@ -532,6 +558,7 @@ class PickWindow(QWidget):
         except Exception as e:                       # noqa: BLE001
             QMessageBox.warning(self, TITLE_PICK, str(e))
             return
+        self._checkStale()
         self.dirty = True
         self._computeFC()
 
@@ -608,6 +635,7 @@ class PickWindow(QWidget):
             else:
                 return
             self.dirty = True
+            self._picksEdited()
             self._draw()
 
     @staticmethod
@@ -623,7 +651,30 @@ class PickWindow(QWidget):
     def _clearPicks(self):
         self.picks = []
         self.dirty = True
+        self._picksEdited()
         self._draw()
+
+    def _picksEdited(self):
+        if self.picks_old is not None:
+            self.picks_old = None
+            self._checkStale()
+
+    def _oldPicks(self):
+        """ '' or the warning: the picks were loaded from a curve saved before
+        the supergather in use (picked on a previous D(f, c)) and not edited """
+        if self.picks_old is None or not self.picks:
+            return ''
+        try:
+            t_sg = os.path.getmtime(self._path())
+        except OSError:
+            return ''
+        if self.picks_old[1] >= t_sg:
+            return ''
+        return ('os %d picks%s foram feitos num D(f, c) anterior ao supergather atual (%s). '
+                'Limpe os picks e repique.' % (
+                    len(self.picks), (' (curva de %s)' % self.picks_old[0])
+                    if self.picks_old[0] else '',
+                    time.strftime('%d/%m %H:%M', time.localtime(t_sg))))
 
     # ------------------------------------------------------------ plots
     def _draw(self):
@@ -737,10 +788,31 @@ class PickWindow(QWidget):
         self._msg('Salvo: %s (%d picks, supergather %s%s).' % (
             path, len(self.picks), self.cb_var.currentText(),
             (', ' + self._muteDesc()) if self._muteDesc() else ''))
+        upd = False
+        w = getattr(self.mw, '_invWins', {}).get(self.folder)
+        if w is not None:
+            try:
+                upd = w.reloadCurve(quiet=True, newer=True)
+            except RuntimeError:
+                pass
+        old = self._oldPicks()
+        pk = np.array(sorted(self.picks))
+        txt = ('Curva de referencia salva as %s\n\n%s\n%d picks, %.3f a %.3f Hz (c de %.0f a '
+               '%.0f m/s)\nsupergather %s%s' % (
+                   time.strftime('%H:%M:%S'), path, len(pk), pk[0, 0], pk[-1, 0], pk[0, 1],
+                   pk[-1, 1], self.cb_var.currentText(),
+                   (', ' + self._muteDesc()) if self._muteDesc() else ''))
+        if upd:
+            txt += ('\n\nA janela Inversao 1D aberta leu a curva nova: gere o modelo inicial e '
+                    'inverta de novo.')
+        if old:
+            QMessageBox.warning(self, TITLE_PICK, txt + '\n\nAtencao: ' + old)
+        elif not quiet:
+            QMessageBox.information(self, TITLE_PICK, txt)
         return True
 
     def invert(self):
-        if not self.saveCurve():
+        if not self.saveCurve(quiet=True):
             return
         if hasattr(self.mw, 'tomoInversion'):
             self.mw.tomoInversion(self._path())
@@ -775,11 +847,24 @@ class PickWindow(QWidget):
             if r == QMessageBox.Cancel:
                 ev.ignore()
                 return
-            if r == QMessageBox.Save and not self.saveCurve():
+            if r == QMessageBox.Save and not self.saveCurve(quiet=True):
                 ev.ignore()
                 return
         self._saveCfg()
         super().closeEvent(ev)
+
+    def reloadData(self):
+        """ The f-k filter was saved again: reread the supergather in use and
+        recompute D(f, c) (the picks stay) """
+        try:
+            self._readData()
+        except Exception:                            # noqa: BLE001
+            return False
+        if self.picks:                     # picked on the previous D(f, c)
+            self.picks_old = (self.picks_old[0] if self.picks_old else '', 0.0)
+        self._checkStale()
+        self._computeFC()
+        return True
 
 
 # ---------------------------------------------------------------- inversion
@@ -823,6 +908,7 @@ class InversionWindow(QWidget):
         self.result = None
         self.c_start = None
         self.worker = None
+        self.unsaved = False               # an inversion not yet saved
         self.alpha = self.p['alpha']
         self._build(water_depth)
         self._loadExisting()
@@ -849,8 +935,8 @@ class InversionWindow(QWidget):
         b.setToolTip('Abre a janela Curva de dispersao de referencia deste subarranjo')
         b.clicked.connect(self._openPick)
         r.addWidget(b)
-        for text, slot in (('Salvar CSV...', self.saveCsv), ('Abrir CSV...', self.openCsv),
-                           ('Salvar PNG...', self.savePng),
+        for text, slot in (('Salvar como CSV...', lambda: self.saveCsv(ask=True)),
+                           ('Abrir CSV...', self.openCsv), ('Salvar PNG...', self.savePng),
                            ('Ajuda', lambda: fk_gui._help(self, TITLE, HELP))):
             b = QPushButton(text)
             b.clicked.connect(slot)
@@ -905,7 +991,7 @@ class InversionWindow(QWidget):
             g.addWidget(_rlabel(lbl), 1, 2 * i)
             g.addWidget(w, 1, 2 * i + 1)
         b = QPushButton('Gerar modelo inicial')
-        b.setStyleSheet(fk_gui.BTN_GREEN)
+        b.setStyleSheet(fk_gui.BTN_BLUE)
         b.clicked.connect(self.generate)
         g.addWidget(b, 1, 10)
         self.e_it, self.e_al = self._edit(p['iters'], 5), self._edit(p['alpha'], 6,
@@ -924,7 +1010,13 @@ class InversionWindow(QWidget):
         self.b_stop.clicked.connect(self._stop)
         g.addWidget(self.b_run, 2, 10)         # under "Gerar modelo inicial"
         g.addWidget(self.b_stop, 2, 11)
-        g.setColumnStretch(12, 1)              # spare width goes to the right, not between fields
+        self.b_save = QPushButton('Salvar Vs(z)')
+        self.b_save.setStyleSheet(fk_gui.BTN_GREEN)
+        self.b_save.setToolTip('Grava o modelo invertido em %s deste subarranjo: e dele que os '
+                               'picks por par, o FTAN e o Vs por celula leem' % CSV_FILE)
+        self.b_save.clicked.connect(lambda: self.saveCsv(ask=False))
+        g.addWidget(self.b_save, 2, 12)
+        g.setColumnStretch(13, 1)              # spare width goes to the right, not between fields
         g.setHorizontalSpacing(8)
         bv.addLayout(g)
         self.status = QLabel(' ')
@@ -968,6 +1060,7 @@ class InversionWindow(QWidget):
         self.picks, self.meta, self.curve_mtime = picks, meta, mt
         self.img = readCurveImage(self.folder)
         self.start, self.result, self.c_start = None, None, None
+        self.unsaved = False
         self.table.setRowCount(0)
         self.l_curve.setText(self._curveText())
         self._msg('Curva lida (%d picks). Clique em "Gerar modelo inicial" e depois em '
@@ -1217,9 +1310,10 @@ class InversionWindow(QWidget):
 
     def _done(self, r):
         self.result = r
+        self.unsaved = True
         self._fillTable(self.start, r.model)
-        self._msg('Fim (%s): %d iteracoes, erro RMS %.2f%%%s   (%.0f s). Salve o CSV para usar '
-                  'o modelo na tomografia.%s' % (r.stop_reason, r.iters, 100 * r.rms,
+        self._msg('Fim (%s): %d iteracoes, erro RMS %.2f%%%s   (%.0f s). Clique em "Salvar Vs(z)" '
+                  'para usar o modelo na tomografia.%s' % (r.stop_reason, r.iters, 100 * r.rms,
                                                   self._missing(r), time.time() - self.t_run,
                                                   self._capped(r)))
         self._endRun()
@@ -1242,16 +1336,19 @@ class InversionWindow(QWidget):
         self.status.setText(text)
 
     # ------------------------------------------------------------ files
-    def saveCsv(self):
+    def saveCsv(self, ask=True, quiet=False):
+        """ The inverted model -> inversao_vs.csv of the folder (ask: choose
+        the file); a box confirms it unless quiet. True if saved. """
         if self.result is None or self.start is None:
             QMessageBox.information(self, TITLE, 'Rode a inversao antes de salvar.')
-            return
-        path, _ = QFileDialog.getSaveFileName(self, 'Salvar inversao de Vs',
-                                              os.path.join(self.folder, CSV_FILE),
-                                              'CSV (*.csv)',
-                                              options=QFileDialog.DontUseNativeDialog)
-        if not path:
-            return
+            return False
+        path = os.path.join(self.folder, CSV_FILE)
+        if ask:
+            path, _ = QFileDialog.getSaveFileName(self, 'Salvar inversao de Vs', path,
+                                                  'CSV (*.csv)',
+                                                  options=QFileDialog.DontUseNativeDialog)
+            if not path:
+                return False
         f, c = self._picksArr()
         sg = self.meta.get('supergather', '')
         mute = self.meta.get('mutagem_desc', '')
@@ -1272,8 +1369,21 @@ class InversionWindow(QWidget):
                         fh.write('# %s\t%s\n' % (k, self.meta[k]))
         except OSError as e:
             QMessageBox.warning(self, TITLE, str(e))
-            return
+            return False
+        main = os.path.abspath(path) == os.path.abspath(os.path.join(self.folder, CSV_FILE))
+        if main:
+            self.unsaved = False
         self._msg('Salvo: %s' % path)
+        if not quiet:
+            QMessageBox.information(self, TITLE, 'Modelo Vs(z) salvo as %s\n\n%s\n%d camadas, '
+                                    'erro RMS %.2f%%, %d picks da curva de %s%s' % (
+                                        time.strftime('%H:%M:%S'), path, self.result.model.n,
+                                        100 * self.result.rms, len(f),
+                                        self.meta.get('data', '?'),
+                                        '\n\nE este arquivo que os picks por par, o FTAN e o Vs '
+                                        'por celula leem.' if main else
+                                        '\n\nOutro nome: os passos seguintes leem %s.' % CSV_FILE))
+        return True
 
     def _loadCsv(self, path):
         d = scholte.readModelCsv(path)
@@ -1289,6 +1399,7 @@ class InversionWindow(QWidget):
         self.c_start = scholte.dispersion(d['start'], f)
         self.result = scholte.Result(d['model'], scholte.dispersion(d['model'], f), d['c_pick'])
         self.result.stop_reason = 'lido do CSV'
+        self.unsaved = False
         self._fillTable(d['start'], d['model'])
         self._draw()
         self._msg('Lido %s: %d picks, %d camadas, erro RMS %.2f%%' % (
@@ -1327,7 +1438,7 @@ class InversionWindow(QWidget):
                           'inicial e inverta de novo.' % CSV_FILE)
             return
         self.l_curve.setText('Sem curva de referencia nesta pasta: use "Pick da curva..." '
-                             '(ou o menu SW Tomografia).')
+                             '(ou o menu SW Inversion).')
         self._draw()
 
     def savePng(self):
@@ -1355,6 +1466,16 @@ class InversionWindow(QWidget):
         cfg['inv'] = q
 
     def closeEvent(self, ev):
+        if self.unsaved and self.result is not None and self.worker is None:
+            r = QMessageBox.question(self, TITLE, 'A inversao ainda nao foi salva em %s. Salvar o '
+                                     'Vs(z) antes de fechar?' % CSV_FILE,
+                                     QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+            if r == QMessageBox.Cancel:
+                ev.ignore()
+                return
+            if r == QMessageBox.Save and not self.saveCsv(ask=False, quiet=True):
+                ev.ignore()
+                return
         if self.worker is not None:
             self.worker.stop_ev.set()
             self.worker.wait(5000)

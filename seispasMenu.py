@@ -55,6 +55,7 @@ import tomo_gui
 import inversion_gui
 import fk_gui
 import pairpick_gui
+import ftan_gui
 import tomo3d
 import tomo3d_gui
 import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
@@ -244,7 +245,7 @@ DATA_KINDS = {'obn': dict(sub='OBN', name='OBN',
                           filter="Dado PRM (*.cseis *.h5 *.hdf5);;"
                                  "SeaSeis em registros (*.cseis);;"
                                  "So HDF5 (*.h5 *.hdf5);;Todos os arquivos (*)")}
-DATA_SKIP = ('WORK', 'BRUTO', 'TOMO', 'VSG')
+DATA_SKIP = ('WORK', 'BRUTO', 'TOMO', 'VSG', 'SUPERGATHER')
 # arrow tool: line (Plotar ruido, VSG, Supergather) or area (only Supergather)
 SEL_MODES = (('line', 'Selecionar por linha (Plotar ruido, VSG, Supergather)'),
              ('rect', 'Selecionar por retangulo (so Supergather)'),
@@ -323,32 +324,42 @@ interpolado.</p>
 <pre>
 DATA/PRM/
   BRUTO/    export original (.cseis em registros de 10 s, com o canal 95)
-  LINHAS/   um .cseis continuo por cabo, so receptores vivos, + .json
-            (feito pelo Load Data ao abrir o arquivo de BRUTO)
-  TOMO/     subarranjos e correlacoes da SW Tomografia
+  LINHAS/
+    ANO-DIA-HORA-MIN-SEG/   inicio do dado (dia juliano), ex. 2019-045-12-00-00:
+                um .cseis continuo por cabo/linha, so receptores vivos, + .json
+                (feito pelo Load Data ao abrir o arquivo de BRUTO)
+      SUPERGATHER/
+        S1/     um arranjo: os nodes (subarranjo.txt) e TODA a inversao dele
+                (pares, supergather, filtrados, curva, Vs(z), picks, mapas, SEG-Y)
   VSG/      VSGs calculados dos arquivos de LINHAS (botao VSG), um conjunto
             por arquivo; o Plotar VSG le todos daqui
 </pre>
+<p>Pasta de linhas fora dessa estrutura: a janela Subarranjos oferece copiar as
+linhas para <code>LINHAS/ANO-DIA-HORA-MIN-SEG/</code> (data dos cabecalhos, ou
+digitada se eles nao tem tempo; os originais ficam). Pastas antigas continuam
+funcionando com <code>TOMO/</code> ao lado de <code>LINHAS/</code>.</p>
 <ol>
 <li>Salve o export em <code>BRUTO/</code>.</li>
 <li><b>Load Data &gt; PRM</b> no arquivo de <code>BRUTO/</code>: junta os registros,
 separa por cabo, tira o canal 95 e os mortos e grava em <code>LINHAS/</code>
 (abrir de novo reaproveita o que ja existe).</li>
-<li><b>SW Tomografia &gt; Subarranjos</b>: escolha a pasta <code>LINHAS/</code>; os
+<li><b>SW Inversion &gt; Subarranjos</b>: escolha a pasta <code>LINHAS/</code>; os
 nodes vao para o mapa e o subarranjo se escolhe no mapa ou pela coluna Usar.</li>
-<li><b>Correlacao dos pares</b>: resultados em <code>TOMO/&lt;subarranjo&gt;/</code>.</li>
+<li><b>Correlacao dos pares</b>: resultados em
+<code>LINHAS/&lt;data&gt;/SUPERGATHER/&lt;arranjo&gt;/</code> (pasta antiga:
+<code>TOMO/&lt;subarranjo&gt;/</code>).</li>
 </ol>
-<h3>SW Tomografia (onda de Scholte por ruido ambiente)</h3>
+<h3>SW Inversion (onda de Scholte por ruido ambiente)</h3>
 <p>A tomografia esta sendo trazida inteira para o SEISPAS: subarranjos,
 correlacao, supergather e inversao de Vs 1D ja estao aqui; os passos seguintes
 (pick automatico nos pares, QC, secao e mapas de Vs) por enquanto continuam no
-SeaView, menu <b>SW Tomografia</b>. Os dois programas leem os mesmos arquivos.
+SeaView, menu <b>SW Inversion</b>. Os dois programas leem os mesmos arquivos.
 Os botoes <b>S</b> e <b>SV</b> da barra abrem o SeaView.</p>
 <ul>
-<li><b>SW Tomografia &gt; Subarranjos...</b> -- pasta com um <code>.cseis</code>
+<li><b>SW Inversion &gt; Subarranjos...</b> -- pasta com um <code>.cseis</code>
 por linha e um traco continuo por node (ex.: os <code>_hidrofone_L&lt;cabo&gt;</code>
 do Load Data; arquivos em registros sao ignorados). Os nodes vao para a camada
-<i>SW Tomografia: nodes</i>; o subarranjo atual aparece na cor dele.
+<i>SW Inversion: nodes</i>; o subarranjo atual aparece na cor dele.
 <b>Selecionar no mapa</b>: arrastar troca, Ctrl+arrastar soma, Shift+arrastar
 tira, clique liga/desliga; a coluna <b>Usar</b> poe/tira a linha inteira.
 Resumo: nodes, linhas, abertura, espacamento tipico e pares. <b>Salvar</b> grava
@@ -356,13 +367,21 @@ o arquivo de subarranjos (mesmo formato do SeaView: <code>pasta_dados</code>,
 <code>subarranjo nome cor</code>, uma linha por node). Use um arquivo por
 conjunto de dados (PRM separado do OBN). <b>Gerenciar...</b>: todos os
 subarranjos do arquivo com a correlacao (data, tamanho, inversao); marque
-varios (todos, os sem correlacao, os correlacionados) e apague do arquivo,
-opcionalmente com as pastas <code>TOMO/&lt;nome&gt;</code>. So e apagada a pasta
+varios (todos, os sem correlacao, os correlacionados) e apague do arquivo junto
+com as pastas <code>TOMO/&lt;nome&gt;</code> (o botao Apagar da janela tambem leva
+a pasta, e o arquivo e gravado na hora). Um nome repetido nao e aceito: o atalho
+do mapa pergunta se substitui o subarranjo antigo (e os resultados dele), e
+Renomear nao troca o nome de um subarranjo com resultados. So e apagada a pasta
 cujo <code>parametros.txt</code> aponta este subarranjo e este arquivo, ou a
 correlacao interrompida (sem <code>parametros.txt</code>, so com arquivos da
 correlacao); pastas de mesmo nome feitas por outro arquivo de subarranjos
-ficam. Pastas orfas (subarranjo ja apagado) tambem aparecem.</li>
-<li><b>SW Tomografia &gt; Correlacao dos pares e supergather...</b> -- para o
+ficam. Pastas orfas (subarranjo ja apagado) tambem aparecem.
+<b>Posicoes repetidas</b>: uma linha com as mesmas coordenadas de outra (arquivo
+copiado) e marcada em vermelho na tabela; a original e a que fica ao lado das
+linhas de numero vizinho. Nos subarranjos, um node por posicao: o da copia vira o
+da original (aviso no resumo); a correlacao e o <b>Salvar</b> limpam os
+subarranjos antigos.</li>
+<li><b>SW Inversion &gt; Correlacao dos pares e supergather...</b> -- para o
 subarranjo escolhido: em cada janela (com sobreposicao) e em cada node, media
 fora, taper, passa-banda, normalizacao no tempo (one-bit ou media movel) e
 branqueamento; C<sub>AB</sub>(&tau;) = media das janelas de conj(A)B, &tau; &gt; 0
@@ -371,27 +390,30 @@ precisam ter o mesmo dt; o trecho usado e o tempo comum a todos (cabecalhos de
 tempo). QC por par: SNR na janela d/c<sub>max</sub> - folga ... d/c<sub>min</sub>
 + folga e assimetria (E+ - E-)/(E+ + E-). Supergather: soma dos dois lados,
 empilhada em classes de offset (fold minimo, buracos curtos interpolados).
-Saida em <code>TOMO/&lt;subarranjo&gt;/</code> (ao lado de <code>LINHAS/</code>;
-se a pasta das linhas tiver outro nome, a TOMO fica dentro dela):
+Saida em <code>LINHAS/&lt;data&gt;/SUPERGATHER/&lt;arranjo&gt;/</code>, a pasta
+do arranjo (pasta antiga, nao datada: <code>TOMO/&lt;subarranjo&gt;/</code> ao
+lado de <code>LINHAS/</code>, ou dentro da pasta se ela tiver outro nome):
 <code>pares.cseis</code>, <code>pares_soma.cseis</code>,
 <code>supergather.cseis</code>, <code>pares.txt</code>,
 <code>parametros.txt</code>; o supergather pode ser aberto no SeaView no fim.
 Banda: comece em fmin = 0,1 Hz (abaixo disso o modo comum lento do PRM domina
 com o branqueamento).</li>
-<li><b>SW Tomografia &gt; Filtro f-k do supergather (guiada x Scholte)...</b> --
+<li><b>SW Inversion &gt; Filtro f-k do supergather (guiada x Scholte)...</b> --
 f-k do supergather (espelhado em offset e tempo, com zeros nas bordas) e uma
 linha f = c k: <i>velocidade constante</i> (um clique no f-k escolhe c) ou
 <i>linha desenhada</i> (cliques poem pontos, direito apaga). Acima da linha
 (c alto) ficam os <b>modos guiados</b> (c &gt; Vp da agua, so acima dos cortes;
 curvas de Pekeris com a lamina e o Vp do fundo); abaixo, a <b>Scholte</b>. Abaixo
 do primeiro corte nao ha guiada e tudo vai para a Scholte. Escolhida a linha, o
-botao verde <b>Filtrar e mostrar sismogramas</b> abre outra janela com o
-supergather sem filtro, a guiada e a Scholte; <b>Salvar filtrados</b> grava
-<code>supergather_guiada.cseis</code>, <code>supergather_scholte.cseis</code> e
-<code>fk_filtro.txt</code> (guiada + Scholte = original).</li>
+botao azul <b>Filtrar e mostrar sismogramas</b> abre outra janela com o
+supergather sem filtro, a guiada e a Scholte; o botao verde <b>Salvar filtrados</b>
+grava <code>supergather_guiada.cseis</code>, <code>supergather_scholte.cseis</code> e
+<code>fk_filtro.txt</code> (guiada + Scholte = original). Ao fechar sem salvar a
+linha atual, a janela pergunta; a Curva de referencia avisa em vermelho se os
+filtrados sao mais velhos que o supergather (filtro de uma correlacao anterior).</li>
 <li>No Filtro f-k, o botao azul <b>Comparar f-c</b> mostra o D(f, c) do sem filtro,
 da guiada e da Scholte lado a lado, com a linha atual.</li>
-<li><b>SW Tomografia &gt; Curva de dispersao de referencia (pick no D(f, c))...</b> --
+<li><b>SW Inversion &gt; Curva de dispersao de referencia (pick no D(f, c))...</b> --
 escolha o subarranjo e o supergather (<i>Scholte (filtro f-k)</i>, <i>sem filtro</i>
 ou <i>guiada</i>). <b>Mutagem</b> opcional (acima e zerado): <i>linha desenhada</i>
 ou <i>velocidade</i> (fica t &gt; x/v + folga). D(f, c) por phase-shift (Park et al.
@@ -401,7 +423,7 @@ a roda do mouse da zoom. Referencias: lambda = 2 dx (aliasing), lambda = abertur
 velocidade da agua, modos de Pekeris e a linha do filtro f-k. <b>Salvar curva</b>
 grava <code>curva_referencia.txt</code> (e a imagem D(f, c)); <b>Inversao 1D</b>
 salva e abre a inversao.</li>
-<li><b>SW Tomografia &gt; Inversao 1D da curva de referencia...</b> -- le a curva do
+<li><b>SW Inversion &gt; Inversao 1D da curva de referencia...</b> -- le a curva do
 subarranjo. <b>Gerar modelo inicial</b> (camadas crescendo com a profundidade,
 Vs ~ c/0,9 em lambda/2,5, Vp linear ate o Vp na base) e <b>Inverter</b>
 (Levenberg-Marquardt em ln Vs com suavizacao; Vp, densidade e espessuras fixos;
@@ -410,7 +432,11 @@ nodes do subarranjo) quando carregada. Resultado em
 <code>TOMO/&lt;subarranjo&gt;/inversao_vs.csv</code>, no formato do SeaView; ao
 reabrir, o CSV salvo depois da curva e carregado. Botao <b>Ajuda</b> das janelas:
 detalhes e a fisica.</li>
-<li><b>SW Tomografia &gt; Picks por par (zeros de J0)...</b> -- velocidade de fase do
+<li><b>SW Inversion &gt; Inversao de Vs</b>: tres metodos, um submenu cada.
+<b>1 - Bessel</b> (velocidade de fase pelos zeros de J0): os dois itens abaixo.
+<b>2 - FTAN</b> (velocidade de grupo pelo pico da envoltoria): item mais abaixo.
+<b>3 - Minigather</b> (supergathers locais): em breve.</li>
+<li><b>1 - Bessel &gt; Picks por par (zeros de J0)...</b> -- velocidade de fase do
 modo fundamental de Scholte de cada par de <code>pares.cseis</code>:
   <ul>
   <li>Cruzamentos por zero da parte real do espectro cruzado (~ J0(2&pi; f r / c)),
@@ -422,7 +448,7 @@ modo fundamental de Scholte de cada par de <code>pares.cseis</code>:
   <li>Grava <code>picks_pares.txt</code>, <code>dispersao_pares.txt</code> e
   <code>assimetria_pares.txt</code> no formato do SeaView.</li>
   </ul></li>
-<li><b>SW Tomografia &gt; Mapas c(x, y, f) e Vs 3D...</b> -- de
+<li><b>1 - Bessel &gt; Mapas c(x, y, f) e Vs 3D...</b> -- de
 <code>dispersao_pares.txt</code> ao Vs em profundidade:
   <ul>
   <li>Mapas de velocidade de fase por frequencia: raios retos entre os nodes, modelo
@@ -437,6 +463,19 @@ modo fundamental de Scholte de cada par de <code>pares.cseis</code>:
   <code>vs_3d.sgy</code>, <code>vs_rel_3d.sgy</code>, <code>vs_sens_3d.sgy</code> no
   formato do SeaView (pergunta antes de substituir os do SeaView).</li>
   </ul></li>
+<li><b>2 - FTAN &gt; Picks de velocidade de grupo por par...</b> -- velocidade de
+grupo do modo fundamental de Scholte de cada par de <code>pares.cseis</code>:
+  <ul>
+  <li>A correlacao simetrica passa por 41 filtros gaussianos estreitos; o pico da
+  envoltoria (sinal analitico) da o tempo de grupo r/U, na frequencia instantanea.</li>
+  <li>Janela de busca t<sub>ref</sub> &plusmn;30 % em torno do U da referencia: os modos
+  guiados ficam fora. Atraso do grupo &ge; 3 periodos (a envoltoria nao pode encostar no
+  lag zero; com U ~ 0,46 c, r/&lambda; ~ 1,4), pico dentro da janela, SNR.</li>
+  <li>Diagrama FTAN de cada par e comparacao com o Bessel nos mesmos pares
+  (correlacao das anomalias de U e de c).</li>
+  <li>Grava <code>picks_grupo_pares.txt</code> e <code>grupo_pares.txt</code> (layout do
+  <code>dispersao_pares.txt</code>). Proximo passo: mapas U(x, y, f) e Vs.</li>
+  </ul></li>
 </ul>
 <h3>Load Data (dado gravado)</h3>
 <p>A pasta <code>DATA</code> da Work Directory tem uma subpasta por tipo de
@@ -449,7 +488,7 @@ as linhas dela entram numa <b>camada so</b>, lendo so os cabecalhos, com
 <i>id, linha, node, x, y, lamina_dagua, arquivo, traco, inicio</i> (lamina das
 camadas OBN/PRM receivers quando o arquivo nao tem). O relatorio da duracao,
 amostragem e alinhamento de cada arquivo. A pasta passa a ser a pasta de dados
-do <b>Plotar ruido</b>, do <b>VSG</b> e da <b>SW Tomografia</b>, onde se
+do <b>Plotar ruido</b>, do <b>VSG</b> e da <b>SW Inversion</b>, onde se
 escolhe a linha (botao direito na camada &gt; plotar tambem abre o Plotar dado
 com todas as linhas). Uma pasta de exports em registros (fora de LINHAS) e
 juntada antes, como no item abaixo.</li>
@@ -473,9 +512,10 @@ distancias entre pares e cobertura de azimutes em classes de 10&deg;).
 <b>Botao direito no mapa</b>: <i>Plotar ruido</i> e <i>Calcular VSGs</i> so com
 UMA linha selecionada por linha (selecao por area serve so ao supergather);
 <i>Supergather dos nodes selecionados</i> com qualquer selecao -- vira um
-subarranjo (nome sugerido L1281, Ret1, Circ1...) em
+subarranjo (nome sugerido L1281, Ret1, Circ1...) -- na pasta datada, a pasta
+<code>SUPERGATHER/&lt;nome&gt;/</code>; na antiga, em
 <code>TOMO/subarranjos.txt</code> da pasta (ou
-<code>subarranjos_&lt;pasta&gt;.txt</code> se aquele for de outra pasta) e abre
+<code>subarranjos_&lt;pasta&gt;.txt</code> se aquele for de outra pasta) -- e abre
 a correlacao dos pares e supergather. Clique fora limpa; Pan solta a
 ferramenta.</li>
 <li><b>Load Data &gt; Carregar arquivo(s) OBN</b> -- um <code>.cseis</code>
@@ -520,13 +560,13 @@ seu tempo (<code>ano dia hora min seg</code> ou <code>time_samp1</code>), num
 <code>&lt;nome&gt;_&lt;sensor&gt;_L&lt;cabo&gt;.cseis</code> ao lado (ex.:
 <code>_hidrofone_L1010</code>), <b>um arquivo por sensor e por cabo</b> (o cabo
 = 4 primeiros digitos do id; um traco por receptor, como as linhas da
-Tomografia do SeaView); a calibracao (95) fica de fora. Os arquivos do
+SW Inversion do SeaView); a calibracao (95) fica de fora. Os arquivos do
 hidrofone sao carregados juntos, uma camada por cabo. Os
 registros sao interpolados no eixo de tempo comum, entao o comprimento do
 registro nao precisa ser multiplo do dt (10 s a 64 ms = 156,25 amostras).
 Guarde o export bruto numa subpasta <code>BRUTO</code> (ex.:
 <code>DATA/PRM/BRUTO/</code>): os arquivos juntados vao para
-<code>DATA/PRM/LINHAS/</code>, que e a pasta a escolher na SW Tomografia
+<code>DATA/PRM/LINHAS/</code>, que e a pasta a escolher na SW Inversion
 (do SeaView ou do SEISPAS), so com as linhas. Tempo sem registro fica zero. Arquivo cortado: usa os tracos inteiros e
 avisa. Receptores que nao registraram nada (sinal constante) ficam
 <b>fora do .cseis</b> -- o SeaView so recebe os vivos -- e vao para a camada
@@ -587,8 +627,8 @@ aliasing e tempo de calculo);</li>
 <li><b>Plotar ruido</b> (icone na barra) -- os tracos no SeaView; a
 correlacao entre receptores e feita no <b>VSG</b>.</li>
 <li><b>SV</b> (icone na barra) -- abre o SeaView vazio (por exemplo para o
-menu Tomografia); usa o caminho de Preferences &gt; Caminho do seaview.sh.</li>
-<li><b>S</b> (icone na barra, Ctrl+Shift+S; tambem em SW Tomografia &gt; Abrir
+menu SW Inversion); usa o caminho de Preferences &gt; Caminho do seaview.sh.</li>
+<li><b>S</b> (icone na barra, Ctrl+Shift+S; tambem em SW Inversion &gt; Abrir
 supergather) -- lista os subarranjos ja correlacionados (TOMO/&lt;subarranjo&gt;,
 o mais recente primeiro, com nodes, pares, janela e banda) e abre o
 supergather escolhido no SeaView; "Outro arquivo..." para escolher um
@@ -1301,7 +1341,7 @@ class MainWindow(QMainWindow):
         self.bathySettings = {s: dict(BATHY_DEFAULTS) for s in BATHY_SOURCES}
         self._pendingStyle = {}
         self.noiseSettings = dict(NOISE_DEFAULTS)   # persisted
-        self.noiseSettings['tomo'] = {}             # own dict (SW Tomografia)
+        self.noiseSettings['tomo'] = {}             # own dict (SW Inversion)
         self._prevMapTool = None
         self._gpkgCounter = 0
 
@@ -1523,12 +1563,12 @@ class MainWindow(QMainWindow):
             tip='H/V e P/Z do ruido ambiente de um OBN 4C (.cseis com '
                 'hidrofone, Z, crossline e inline): f0 e A0 com criterios SESAME')
 
-        # SW Tomografia (Scholte wave) in SEISPAS; toolbar S / SV open SeaView
-        tomoMenu = menubar.addMenu('SW Tomografia')
+        # SW Inversion (Scholte wave) in SEISPAS; toolbar S / SV open SeaView
+        tomoMenu = menubar.addMenu('SW Inversion')
         self._addMenuAction(tomoMenu, 'Subarranjos (selecao de nodes e linhas)...',
             lambda _=False: self.tomoSubarrays(),
             tip='Pasta de linhas .cseis (um traco por node): subarranjos escolhidos '
-                'no mapa, gravados no formato da SW Tomografia do SeaView')
+                'no mapa, gravados no formato da SW Inversion do SeaView')
         self._addMenuAction(tomoMenu, 'Correlacao dos pares e supergather...',
             lambda _=False: self.tomoXcorr(),
             tip='Interferometria de todos os pares de um subarranjo e supergather '
@@ -1547,14 +1587,33 @@ class MainWindow(QMainWindow):
             lambda _=False: self.tomoInversion(),
             tip='Curva de referencia -> Vs por camada (Vp, densidade e espessuras fixos); '
                 'TOMO/<subarranjo>/inversao_vs.csv, o mesmo arquivo do SeaView')
-        self._addMenuAction(tomoMenu, 'Picks por par (zeros de J0)...',
+        # Inversao de Vs: three methods, each with its own submenu
+        vsMenu = tomoMenu.addMenu('Inversao de Vs')
+        m = vsMenu.addMenu('1 - Bessel (velocidade de fase, zeros de J0)')
+        self._addMenuAction(m, 'Picks por par (zeros de J0)...',
             lambda _=False: self.tomoPairPicks(),
             tip='Velocidade de fase de cada par (zeros de J0 com filtro casado na referencia); '
                 'picks_pares.txt e dispersao_pares.txt em TOMO/<subarranjo>, para o SeaView')
-        self._addMenuAction(tomoMenu, 'Mapas c(x, y, f) e Vs 3D...',
+        self._addMenuAction(m, 'Mapas c(x, y, f) e Vs 3D...',
             lambda _=False: self.tomoMaps(),
             tip='Tomografia das velocidades dos pares (mapas por frequencia), Vs 1D em cada '
                 'celula e vs_3d.sgy, vs_rel_3d.sgy, vs_sens_3d.sgy em TOMO/<subarranjo>')
+        m = vsMenu.addMenu('2 - FTAN (velocidade de grupo, pico da envoltoria)')
+        self._addMenuAction(m, 'Picks de velocidade de grupo por par...',
+            lambda _=False: self.tomoFtan(),
+            tip='Velocidade de grupo de cada par pelo pico da envoltoria de filtros '
+                'gaussianos estreitos; picks_grupo_pares.txt e grupo_pares.txt em '
+                'TOMO/<subarranjo>')
+        a = self._addMenuAction(m, 'Mapas U(x, y, f) e Vs 3D (em breve)', lambda _=False: None,
+            tip='Proximo passo: tomografia da velocidade de grupo e Vs por celula '
+                '(so grupo ou fase + grupo)')
+        a.setEnabled(False)
+        m = vsMenu.addMenu('3 - Minigather (supergathers locais)')
+        a = self._addMenuAction(m, 'Vs(z) nos centros dos minigathers (em breve)',
+            lambda _=False: None,
+            tip='Supergathers pequenos (espirais de Fibonacci) ao longo do subarranjo: f-k, '
+                'pick e Vs(z) em cada centro, sem tomografia')
+        a.setEnabled(False)
         tomoMenu.addSeparator()
         self._addMenuAction(tomoMenu, 'Abrir supergather no SeaView...',
             lambda _=False: self.tomoOpenSupergather(), shortcut='Ctrl+Shift+S',
@@ -1849,10 +1908,10 @@ class MainWindow(QMainWindow):
         self.actionHV.triggered.connect(lambda: self.nakamuraHV())
         self.toolbar.addAction(self.actionHV)
         self.actionSuper = QAction(self._letterIcon('S', '#0f5f7a'),
-                                   'Supergather (SW Tomografia)', self)
+                                   'Supergather (SW Inversion)', self)
         self.actionSuper.setStatusTip(
             'Supergather: abrir no SeaView o supergather de um subarranjo ja '
-            'correlacionado (SW Tomografia, TOMO/<subarranjo>)')
+            'correlacionado (SW Inversion, TOMO/<subarranjo>)')
         self.actionSuper.triggered.connect(lambda: self.tomoOpenSupergather())
         self.toolbar.addAction(self.actionSuper)
         self.actionSeaView = QAction(self._letterIcon('SV', '#b45000'),
@@ -3137,6 +3196,8 @@ class MainWindow(QMainWindow):
             if os.path.basename(up).upper() == NOISE_DIR.upper():
                 return os.path.join(up, VSG_DIR)
             up = os.path.dirname(up)
+        if tomo.isDated(d):                      # LINHAS/<data> -> LINHAS
+            d = os.path.dirname(d)
         if os.path.basename(d).upper() in (noise.LINES_DIR, noise.RAW_DIR):
             d = os.path.dirname(d)
         return os.path.join(d, VSG_DIR)
@@ -3790,8 +3851,8 @@ class MainWindow(QMainWindow):
                 if prog.wasCanceled():
                     return
                 p = os.path.join(folder, nm)
-                if os.path.basename(folder).upper() == noise.LINES_DIR:
-                    path, meta = p, None          # LINHAS: continuous lines already
+                if os.path.basename(folder).upper() == noise.LINES_DIR or tomo.isDated(folder):
+                    path, meta = p, None          # LINHAS(/<data>): continuous lines already
                 else:
                     path, meta = self._recordsData(p, title)   # records -> joined
                 if path is None:
@@ -3876,7 +3937,7 @@ class MainWindow(QMainWindow):
                 dead[k2] += list((m or {}).get(k2) or [])
         self._deadLayer(kind, lfolder, short, dead)
         self._fullZoomSoon()
-        # the noise dialogs (Plotar ruido, VSG...) and the SW Tomografia start here
+        # the noise dialogs (Plotar ruido, VSG...) and the SW Inversion start here
         cfg = self.noiseSettings
         files = '; '.join(paths)
         cfg.update({'data_file': files, 'last_file': files, 'file_kind': 'data',
@@ -3892,7 +3953,7 @@ class MainWindow(QMainWindow):
                        "arquivos: %s Hz.</font>" % ', '.join('%g' % v for v in sorted(fss)))
         if len(t0s) > 1 and max(t0s) - min(t0s) > 1.0:
             msg.append("Inicios diferentes entre os arquivos: de %s a %s (a SW "
-                       "Tomografia usa o trecho comum)." % (when(min(t0s)), when(max(t0s))))
+                       "Inversion usa o trecho comum)." % (when(min(t0s)), when(max(t0s))))
         if nox:
             msg.append("<font color='#b00000'>%d traco(s) sem coordenadas (fora da "
                        "camada).</font>" % nox)
@@ -3904,7 +3965,7 @@ class MainWindow(QMainWindow):
                    "<th>receptores</th><th>duracao</th><th>amostragem</th>"
                    "<th>tracos alinhados</th></tr>%s</table>" % ''.join(rows))
         msg.append("Camada <b>%s</b> (Info: id, linha, node, x, y, lamina_dagua, "
-                   "arquivo, traco, inicio). Plotar ruido, VSG e SW Tomografia abrem "
+                   "arquivo, traco, inicio). Plotar ruido, VSG e SW Inversion abrem "
                    "nesta pasta; escolha la a linha." % self.dynDefs[lkey]['title'])
         box = QMessageBox(self)
         box.setWindowTitle(title)
@@ -6655,7 +6716,7 @@ class MainWindow(QMainWindow):
         menu.exec_(QCursor.pos())
 
     def _selSupergather(self):
-        """ The selected nodes -> a subarray of the SW Tomografia (folder of
+        """ The selected nodes -> a subarray of the SW Inversion (folder of
         the data layer, file TOMO/subarranjos.txt) -> Correlacao dos pares
         e supergather. """
         sel = self._lineSel
@@ -6665,7 +6726,7 @@ class MainWindow(QMainWindow):
         folders = {os.path.dirname(q) for q in sel['all_files']}
         if len(folders) != 1:
             QMessageBox.warning(self, title, "Os arquivos do dado estao em mais de uma "
-                                "pasta: use SW Tomografia > Subarranjos.")
+                                "pasta: use SW Inversion > Subarranjos.")
             return
         folder = folders.pop()
         self.tomoSubarrays()
@@ -6677,7 +6738,13 @@ class MainWindow(QMainWindow):
 
         def open_for_folder():
             """ TOMO/subarranjos.txt of this folder (a file there made for
-            another folder is left alone: subarranjos_<folder>.txt). """
+            another folder is left alone: subarranjos_<folder>.txt). Dated
+            folder (LINHAS/<ANO-DIA-HORA-MIN-SEG>): its arranjos, one folder
+            each in SUPERGATHER. """
+            if tomo.isDated(folder):
+                win.dirty = False               # the question was asked above
+                win.folder.setText(folder)
+                return win.readFolder(quiet=True)
             os.makedirs(tomo.tomoDir(folder), exist_ok=True)
             for nm in ('subarranjos.txt',
                        'subarranjos_%s.txt' % os.path.basename(os.path.normpath(folder))):
@@ -6693,7 +6760,7 @@ class MainWindow(QMainWindow):
                     win._fillCombo(-1)
                     return True
             return False
-        if not same(win.folder.text()) or not win.file:
+        if not same(win.folder.text()) or not (win.file or win.dated()):
             if win.dirty and QMessageBox.question(
                     self, title, "Os subarranjos abertos (%s) foram alterados. Salvar antes?"
                     % (win.file or win.folder.text())) == QMessageBox.Yes and not win.save():
@@ -6702,7 +6769,10 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, title, "Nao foi possivel abrir os subarranjos de %s."
                                     % folder)
                 return
-        keys = [k for k in sel['nodes'] if k in win.nodes]
+        keys, rep = tomo.canonicalKeys([k for k in sel['nodes'] if k in win.nodes], win.nodes)
+        if rep:
+            QMessageBox.information(self, title, "%s.\n\nO subarranjo usa um node por posicao "
+                                    "(%d nodes)." % (tomo.canonicalText(rep, 8), len(keys)))
         if len(keys) < 2:
             QMessageBox.warning(self, title, "Os nodes selecionados nao estao na pasta %s "
                                 "(%d achados)." % (folder, len(keys)))
@@ -6720,19 +6790,50 @@ class MainWindow(QMainWindow):
             while name in names:
                 name = "%s%d" % (base, k) if sel['mode'] != 'line' else "%s_%d" % (base, k)
                 k += 1
-        name, ok = QInputDialog.getText(self, title, "Nome do subarranjo (%d nodes, %d "
-                                        "linha(s)):" % (len(keys), len(sel['lines'])),
-                                        QLineEdit.Normal, name)
-        if not ok or not name.strip():
-            return
-        win.subs.append(dict(name=name.strip(),
+        while True:
+            name, ok = QInputDialog.getText(self, title, "Nome do subarranjo (%d nodes, %d "
+                                            "linha(s)):" % (len(keys), len(sel['lines'])),
+                                            QLineEdit.Normal, name)
+            name = name.strip()
+            if not ok or not name:
+                return
+            same_name = [s_ for s_ in win.subs if s_['name'] == name]
+            if win.dated() and not same_name:
+                if not tomo_gui._validName(name):
+                    QMessageBox.warning(self, title, "Nome invalido para pasta: %s" % name)
+                    continue
+                if os.path.exists(os.path.join(win.tomoDirOf(), name)):
+                    QMessageBox.warning(self, title, "Ja existe a pasta %s (sem subarranjo.txt): "
+                                        "escolha outro nome ou apague-a no Gerenciar."
+                                        % os.path.join(win.tomoDirOf(), name))
+                    continue
+            if not same_name:
+                break
+            res = win.resultOf(name)
+            txt = 'Ja existe o subarranjo "%s" (%d nodes).' % (name, len(same_name[0]['keys']))
+            if res and res['exists'] and res['mine']:
+                txt += ' Os resultados dele em %s (%s) serao apagados.' % (
+                    res['path'], tomo_gui._human(res['size']))
+            b = QMessageBox.question(self, title, txt + '\n\nSubstituir? (Nao = escolher outro '
+                                     'nome)', QMessageBox.Yes | QMessageBox.No |
+                                     QMessageBox.Cancel, QMessageBox.No)
+            if b == QMessageBox.Cancel:
+                return
+            if b == QMessageBox.Yes:
+                if win.dropSubs(same_name):
+                    return
+                break
+        win.subs.append(dict(name=name,
                              color=tomo.SUB_COLORS[len(win.subs) % len(tomo.SUB_COLORS)],
                              keys=sorted(keys)))
         win._setDirty()
         win._fillCombo(len(win.subs) - 1)
         if not win.save():
             return
-        tomo_gui.XcorrDialog(self, win.file, win.cur).exec_()
+        if win.dated():
+            tomo_gui.XcorrDialog(self, tomo.arranjoFile(folder, name), 0).exec_()
+        else:
+            tomo_gui.XcorrDialog(self, win.file, win.cur).exec_()
 
     # -------------------------------------- Plotar dado: nodes on the map
     def startDataSelect(self, key):
@@ -6833,10 +6934,10 @@ class MainWindow(QMainWindow):
         self.refreshCanvas()
 
     # ------------------------------------------------------------------
-    # SW Tomografia (steps 1-2 here; pick, QC, section and maps in SeaView)
+    # SW Inversion (steps 1-2 here; pick, QC, section and maps in SeaView)
     # ------------------------------------------------------------------
     def tomoSubarrays(self):
-        """ SW Tomografia > Subarranjos: the subarray window (one at a time). """
+        """ SW Inversion > Subarranjos: the subarray window (one at a time). """
         if self._tomoWin is not None:
             try:
                 self._tomoWin.show()
@@ -6849,7 +6950,7 @@ class MainWindow(QMainWindow):
         self._tomoWin.show()
 
     def tomoOpenSupergather(self):
-        """ Toolbar S / SW Tomografia > Abrir supergather -> SeaView. """
+        """ Toolbar S / SW Inversion > Abrir supergather -> SeaView. """
         path = self._chooseSupergather('Supergather')
         if path:
             self._openSeaView(path)
@@ -6860,15 +6961,42 @@ class MainWindow(QMainWindow):
         file -> path, or None. """
         cfg = self.noiseSettings.get('tomo', {})
         roots = []
+        dated = bool(cfg.get('folder')) and tomo.isDated(cfg['folder'])
         if cfg.get('folder'):
             roots.append(tomo.tomoDir(cfg['folder']))
-        if cfg.get('file'):
+        if cfg.get('file') and not dated:
             roots.append(os.path.dirname(os.path.abspath(cfg['file'])))
+        # only the subarrays of the open subarray file: orphan folders (subarray
+        # deleted) and folders of other subarray files stay out of the list.
+        # Dated folder: the arranjos of SUPERGATHER (a folder with subarranjo.txt)
+        names, sfile = None, (None if dated else cfg.get('file'))
+        if sfile and os.path.isfile(sfile):
+            try:
+                names = {s_['name'] for s_ in tomo.loadSubarrays(sfile)[1]}
+            except (OSError, ValueError):
+                names = None
+
+        def current(c):
+            if dated:
+                return os.path.isfile(os.path.join(c, tomo.SUB_FILE))
+            if names is None:
+                return True
+            par = {}
+            try:
+                with open(os.path.join(c, 'parametros.txt'), encoding='utf-8') as fh:
+                    for ln in fh:
+                        k, _, v = ln.rstrip('\n').partition('\t')
+                        par.setdefault(k, v)
+            except OSError:
+                return False
+            return (os.path.basename(c) in names and par.get('subarranjo') == os.path.basename(c)
+                    and os.path.abspath(par.get('arquivo_subarranjos') or '-') ==
+                    os.path.abspath(sfile))
         found = {}
         for r in roots:
             for c in (os.path.join(r, d) for d in (os.listdir(r) if os.path.isdir(r) else [])):
                 f = os.path.join(c, 'supergather.cseis')
-                if os.path.isfile(f):
+                if os.path.isfile(f) and current(c):
                     found[os.path.abspath(f)] = os.path.getmtime(f)
         files = sorted(found, key=found.get, reverse=True)
         other = 'Outro arquivo...'
@@ -6908,12 +7036,12 @@ class MainWindow(QMainWindow):
         return path
 
     def tomoXcorr(self):
-        """ SW Tomografia > Correlacao dos pares e supergather. """
+        """ SW Inversion > Correlacao dos pares e supergather. """
         cfg = self.noiseSettings.get('tomo', {})
         tomo_gui.XcorrDialog(self, cfg.get('file')).exec_()
 
     def tomoPickCurve(self, path=None):
-        """ SW Tomografia > Curva de dispersao de referencia: supergather ->
+        """ SW Inversion > Curva de dispersao de referencia: supergather ->
         D(f, c) -> picks (inversion_gui.PickWindow, one window per subarray
         folder). path: a supergather of the folder (else chosen). """
         path = path or self._chooseSupergather(inversion_gui.TITLE_PICK)
@@ -6943,7 +7071,7 @@ class MainWindow(QMainWindow):
         w.show()
 
     def tomoInversion(self, path=None):
-        """ SW Tomografia > Inversao 1D da curva de referencia: the curve of
+        """ SW Inversion > Inversao 1D da curva de referencia: the curve of
         a subarray folder -> Vs(z) (inversion_gui.InversionWindow, one window
         per folder). path: a supergather of the folder (else chosen); an open
         window reloads the curve. """
@@ -6976,8 +7104,9 @@ class MainWindow(QMainWindow):
         w.show()
 
     def tomoPairPicks(self, path=None):
-        """ SW Tomografia > Picks por par: J0 zero crossings of every pair of a
-        subarray folder (pairpick_gui.PairPickWindow, one window per folder). """
+        """ SW Inversion > Inversao de Vs > 1 - Bessel > Picks por par: J0
+        zero crossings of every pair of a subarray folder
+        (pairpick_gui.PairPickWindow, one window per folder). """
         path = path or self._chooseSupergather(pairpick_gui.TITLE)
         if not path:
             return
@@ -7007,9 +7136,41 @@ class MainWindow(QMainWindow):
         w.destroyed.connect(lambda *_, k=key: wins.pop(k, None))
         w.show()
 
+    def tomoFtan(self, path=None):
+        """ SW Inversion > Inversao de Vs > 2 - FTAN > Picks de velocidade de
+        grupo por par (ftan_gui.FtanWindow, one window per subarray folder). """
+        path = path or self._chooseSupergather(ftan_gui.TITLE)
+        if not path:
+            return
+        key = os.path.dirname(os.path.abspath(path))
+        if not os.path.isfile(os.path.join(key, 'pares.cseis')):
+            QMessageBox.warning(self, ftan_gui.TITLE,
+                                "Sem pares.cseis em %s: rode a Correlacao dos pares." % key)
+            return
+        wins = getattr(self, '_ftanWins', {})
+        self._ftanWins = wins
+        w = wins.get(key)
+        if w is not None:
+            try:
+                w.show()
+                w.raise_()
+                w.activateWindow()
+                return
+            except RuntimeError:
+                pass
+        try:
+            w = ftan_gui.FtanWindow(self, key)
+        except Exception as e:                       # noqa: BLE001
+            QMessageBox.warning(self, ftan_gui.TITLE,
+                                "Nao consegui abrir %s:\n%s" % (key, e))
+            return
+        wins[key] = w
+        w.destroyed.connect(lambda *_, k=key: wins.pop(k, None))
+        w.show()
+
     def tomoMaps(self, path=None):
-        """ SW Tomografia > Mapas c(x, y, f) e Vs 3D (tomo3d_gui.TomoWindow,
-        one window per subarray folder). """
+        """ SW Inversion > Inversao de Vs > 1 - Bessel > Mapas c(x, y, f) e
+        Vs 3D (tomo3d_gui.TomoWindow, one window per subarray folder). """
         path = path or self._chooseSupergather(tomo3d_gui.TITLE)
         if not path:
             return
@@ -7072,7 +7233,7 @@ class MainWindow(QMainWindow):
         return len(feats)
 
     def tomoFKFilter(self):
-        """ SW Tomografia > Filtro f-k do supergather (fk_gui.FKWindow, one
+        """ SW Inversion > Filtro f-k do supergather (fk_gui.FKWindow, one
         window per supergather). """
         path = self._chooseSupergather(fk_gui.TITLE)
         if not path:

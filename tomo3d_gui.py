@@ -1,5 +1,5 @@
 """
-SW Tomografia > Mapas c(x, y, f) e Vs 3D: phase-velocity maps from the pair
+SW Inversion > Mapas c(x, y, f) e Vs 3D: phase-velocity maps from the pair
 velocities (dispersao_pares.txt), the 1D Vs inversion of every cell and the
 SeaView volumes vs_3d.sgy, vs_rel_3d.sgy and vs_sens_3d.sgy (tomo3d.py).
 """
@@ -25,7 +25,7 @@ SHOW = (('rel', 'Vs / Vs medio - 1 [%]'), ('vs', 'Vs [m/s]'))
 
 HELP = """
 <h3>Tomografia: mapas c(x, y, f) e Vs 3D</h3>
-<p>Ultimo passo da SW Tomografia: das velocidades de fase de cada par
+<p>Ultimo passo da SW Inversion: das velocidades de fase de cada par
 (<code>dispersao_pares.txt</code>, dos Picks por par) aos mapas de velocidade de fase
 por frequencia e, celula a celula, ao Vs em profundidade.</p>
 
@@ -95,9 +95,9 @@ f = V<sub>agua</sub>/4h (0,18 Hz com 2 km de agua) c e dominado pela agua e pelo
 
 <h4>Uso</h4>
 <ul>
-<li><b>Inverter mapas</b> (verde, ~3 s): refeito tambem ao mudar um parametro dos
+<li><b>Inverter mapas</b> (azul, ~3 s): refeito tambem ao mudar um parametro dos
 mapas (Enter).</li>
-<li><b>Inverter Vs por celula</b> (verde, ~1 min no S1).</li>
+<li><b>Inverter Vs por celula</b> (azul, ~1 min no S1).</li>
 <li>Graficos:
   <ul>
   <li><i>Mapa</i>: anomalia de c na frequencia escolhida, vermelho = lento; pontos =
@@ -111,7 +111,7 @@ mapas (Enter).</li>
   </ul></li>
 <li>Clique num mapa ou na secao para escolher a celula; nas barras ou nas curvas, a
 frequencia. A roda do mouse da zoom.</li>
-<li><b>Salvar SEGY</b> (grava tambem os dois arquivos de texto):
+<li><b>Salvar SEGY</b> (verde; grava tambem os dois arquivos de texto e confirma numa caixa):
   <ul>
   <li><code>mapas_velocidade_fase.txt</code>: c de cada celula por frequencia, com os
   parametros de cada mapa.</li>
@@ -240,17 +240,17 @@ class TomoWindow(QWidget):
 
         r = QHBoxLayout()
         b = QPushButton('Inverter mapas')
-        b.setStyleSheet(fk_gui.BTN_GREEN)
+        b.setStyleSheet(fk_gui.BTN_BLUE)
         b.setToolTip('Tomografia de raios retos em cada frequencia de %s' % T.DISP_FILES[0])
         b.clicked.connect(lambda _=False: self.runMaps())
         r.addWidget(b)
         b = QPushButton('Inverter Vs por celula')
-        b.setStyleSheet(fk_gui.BTN_GREEN)
+        b.setStyleSheet(fk_gui.BTN_BLUE)
         b.setToolTip('Inversao 1D de Vs em cada celula coberta, a partir do modelo medio')
         b.clicked.connect(lambda _=False: self.runCells())
         r.addWidget(b)
         b = QPushButton('Salvar SEGY')
-        b.setStyleSheet(fk_gui.BTN_BLUE)
+        b.setStyleSheet(fk_gui.BTN_GREEN)
         b.setToolTip('Grava %s, %s e %s nesta pasta' % (T.MAPS_FILE, T.CELLS_FILE,
                                                         ', '.join(T.VS_FILES)))
         b.clicked.connect(lambda _=False: self.save())
@@ -590,10 +590,10 @@ class TomoWindow(QWidget):
                 txt += (" <font color='#c00000'>O Vs por celula e de parametros anteriores: "
                         "inverta de novo.</font>")
         else:
-            txt += ' Vs por celula: botao verde.'
+            txt += ' Vs por celula: botao azul Inverter Vs por celula.'
         if dt is not None:
             txt += ' %.1f s.' % dt
-        txt += (' <b>Ainda nao salvo</b> (botao azul "Salvar SEGY").' if not self.saved
+        txt += (' <b>Ainda nao salvo</b> (botao verde "Salvar SEGY").' if not self.saved
                 else ' Salvo.')
         self._msg(txt + note)
 
@@ -893,7 +893,7 @@ class TomoWindow(QWidget):
         if self.zd is None:
             for ax in axes:
                 ax.clear()
-                ax.text(0.5, 0.5, 'Vs por celula: botao verde "Inverter Vs por celula"'
+                ax.text(0.5, 0.5, 'Vs por celula: botao azul "Inverter Vs por celula"'
                         if self.mean is not None else
                         'Sem %s: faca a Inversao 1D' % T.CSV_FILE,
                         ha='center', va='center', transform=ax.transAxes,
@@ -1035,7 +1035,9 @@ class TomoWindow(QWidget):
             self.cb_f.setCurrentIndex(int(np.argmin(np.abs(self.maps['f'] - ev.xdata))))
 
     # ------------------------------------------------------------ files
-    def save(self):
+    def save(self, quiet=False):
+        """ Maps (and Vs per cell + SEG-Y) into the folder; a box confirms
+        it unless quiet. True if saved. """
         if self.maps is None:
             return False
         if self.cells is None:
@@ -1075,6 +1077,13 @@ class TomoWindow(QWidget):
         self._summary()
         self._msg(self.status.text() + ' Gravados: %s.' % ', '.join(
             os.path.basename(x) for x in paths))
+        if not quiet:
+            QMessageBox.information(
+                self, TITLE, 'Salvo as %s em %s:\n\n%s%s' % (
+                    time.strftime('%H:%M:%S'), self.folder,
+                    '\n'.join(os.path.basename(x) for x in paths),
+                    '\n\nOs .sgy abrem no OpendTect.' if self.cells is not None else
+                    '\n\nSo os mapas: o Vs por celula ainda nao foi invertido.'))
         return True
 
     def savePng(self):
@@ -1091,7 +1100,7 @@ class TomoWindow(QWidget):
             ans = QMessageBox.question(
                 self, TITLE, 'Os mapas e o Vs nao foram salvos. Salvar agora?',
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
-            if ans == QMessageBox.Cancel or (ans == QMessageBox.Save and not self.save()):
+            if ans == QMessageBox.Cancel or (ans == QMessageBox.Save and not self.save(quiet=True)):
                 ev.ignore()
                 return
         ev.accept()

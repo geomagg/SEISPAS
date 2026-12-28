@@ -1,8 +1,8 @@
-"""SW Tomografia (Scholte-wave tomography from ambient noise), steps 1-2:
+"""SW Inversion (Scholte-wave tomography from ambient noise), steps 1-2:
 subarrays of nodes and the cross-correlation of every node pair with the
 offset-binned supergather. numpy only (no QGIS).
 
-Files follow the SeaView 'SW Tomografia' layout, so its later steps (pick
+Files follow the SeaView 'SW Inversion' layout, so its later steps (pick
 of the pairs, QC, section and maps) read what is written here:
   subarray file: '# ...' comments, 'pasta_dados<TAB>folder', then per
       subarray 'subarranjo<TAB>name<TAB>#rrggbb' and one line per node
@@ -29,15 +29,119 @@ SUB_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#ff7f0e', '#9467bd',
               '#8c564b', '#e377c2', '#17becf', '#bcbd22', '#7f7f7f')
 TOMO_DIR = 'TOMO'
 LINES_DIR = 'LINHAS'
+SUPER_DIR = 'SUPERGATHER'         # LINHAS/<data>/SUPERGATHER/<arranjo>/
+SUB_FILE = 'subarranjo.txt'       # the nodes of one arranjo, in its own folder
+DATE_RE = re.compile(r'^\d{4}-\d{3}-\d{2}-\d{2}-\d{2}$')    # ANO-DIA-HORA-MIN-SEG
+
+
+def isDated(folder):
+    """ True for a lines folder of the new layout: LINHAS/<ANO-DIA-HORA-MIN-SEG>
+    (julian day), the start of the data. """
+    return bool(folder) and bool(DATE_RE.match(os.path.basename(os.path.normpath(folder))))
+
+
+def dateName(t0):
+    """ ANO-DIA-HORA-MIN-SEG (julian day, UTC) of a time in s since 1970. """
+    return time.strftime('%Y-%j-%H-%M-%S', time.gmtime(int(t0)))
 
 
 def tomoDir(folder):
-    """ TOMO folder for a lines folder: beside it when the lines are in a
-    LINHAS folder (DATA/LINHAS -> DATA/TOMO), else inside it. """
+    """ Results folder of a lines folder. New layout: the lines in
+    LINHAS/<ANO-DIA-HORA-MIN-SEG>/ and every arranjo (subarray) in
+    <that folder>/SUPERGATHER/<arranjo>/ with its node list (subarranjo.txt)
+    and all its inversion (pares, supergather, f-k, curva, Vs(z), picks,
+    mapas, SEG-Y). Old layout (folder not dated): TOMO beside a LINHAS
+    folder (DATA/LINHAS -> DATA/TOMO), else inside it. """
     folder = os.path.abspath(folder)
+    if isDated(folder):
+        return os.path.join(folder, SUPER_DIR)
     if os.path.basename(folder).upper() == LINES_DIR:
         folder = os.path.dirname(folder)
     return os.path.join(folder, TOMO_DIR)
+
+
+def arranjoFile(folder, name):
+    """ SUPERGATHER/<name>/subarranjo.txt of a dated lines folder. """
+    return os.path.join(tomoDir(folder), name, SUB_FILE)
+
+
+def loadArranjos(folder):
+    """ (arranjos [dict name, color, keys, saved (keys on disk)], errors
+    [(path, message)]) of a dated lines folder: one subarranjo.txt per
+    folder of SUPERGATHER, sorted by name. """
+    root, subs, errs = tomoDir(folder), [], []
+    if not os.path.isdir(root):
+        return subs, errs
+    for d in sorted(os.listdir(root)):
+        f = os.path.join(root, d, SUB_FILE)
+        if not os.path.isfile(f):
+            continue
+        try:
+            _, ss = loadSubarrays(f)
+        except (OSError, ValueError) as e:
+            errs.append((f, str(e)))
+            continue
+        if not ss:
+            continue
+        s = ss[0]
+        s['name'] = d                     # the folder is the arranjo
+        s['saved'] = sorted(tuple(k) for k in s['keys'])
+        subs.append(s)
+    for i, s in enumerate(subs):          # keep the file colour, else by order
+        s.setdefault('color', SUB_COLORS[i % len(SUB_COLORS)])
+    return subs, errs
+
+
+def saveArranjo(folder, sub, nodes):
+    """ Writes SUPERGATHER/<name>/subarranjo.txt (folder created). """
+    path = arranjoFile(folder, sub['name'])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    saveSubarrays(path, folder, [sub], nodes)
+    sub['saved'] = sorted(tuple(k) for k in sub['keys'])
+    return path
+
+
+def lineStarts(folder):
+    """ {file: start time (s since 1970) or None} of the .cseis of a
+    folder: the earliest trace start in the headers (time_samp1 or ano dia
+    hora min seg); None when the headers carry no time. """
+    out = {}
+    for name in sorted(os.listdir(folder)):
+        p = os.path.join(folder, name)
+        if not (name.lower().endswith('.cseis') and os.path.isfile(p)):
+            continue
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                _, _, h = noise.readCseis(p, mmap=True)
+            t0, _ = noise.traceStartTimes(h)
+            out[p] = float(np.min(t0)) if t0 is not None else None
+        except Exception:
+            out[p] = None
+    return out
+
+
+def copyToDated(files, lines_dir, name):
+    """ Copies the files into lines_dir/<name>/ (reflink on btrfs: no extra
+    space; the originals stay). Returns (folder, copied, skipped (already
+    there, same size)). """
+    import shutil
+    import subprocess
+    dest = os.path.join(lines_dir, name)
+    os.makedirs(dest, exist_ok=True)
+    copied, skipped = [], []
+    for f in files:
+        q = os.path.join(dest, os.path.basename(f))
+        if os.path.isfile(q) and os.path.getsize(q) == os.path.getsize(f):
+            skipped.append(q)
+            continue
+        try:
+            subprocess.run(['cp', '-p', '--reflink=auto', f, q], check=True,
+                           capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            shutil.copy2(f, q)
+        copied.append(q)
+    return dest, copied, skipped
 NORMS = ('nenhuma', 'one-bit', 'media movel do valor absoluto')
 _LINE_IN_NAME = re.compile(r'[Ll](\d{3,5})(?!\d)')
 
@@ -110,19 +214,104 @@ def scanFolder(folder):
     count = {}
     for L in lines:
         count[L['line']] = count.get(L['line'], 0) + 1
-    coords = {}
     for L in lines:
         w = [L['warning']] if L['warning'] else []
         if count[L['line']] > 1:
             w.append("linha %d em mais de um arquivo" % L['line'])
-        sig = tuple(sorted((round(n['x']), round(n['y'])) for n in L['nodes']))
-        if sig in coords:
-            w.append("coordenadas iguais as da L%d" % coords[sig])
-        else:
-            coords[sig] = L['line']
         L['warning'] = '; '.join(w)
+    _markCopies(lines)
     lines.sort(key=lambda L: (L['line'], os.path.basename(L['file'])))
     return lines, errs
+
+
+def _markCopies(lines):
+    """ Lines with the same coordinates as another line (on LIBRA, a line
+    file copied from another one: same positions, same signal). The genuine
+    line is the one whose position lies next to its neighbouring line
+    numbers (the lines are parallel, numbered across): the others get
+    'copy_of' (in the line and in its nodes) and a warning. Undecided (no
+    clear neighbour): all get a warning, none is a copy. """
+    groups = {}
+    for L in lines:
+        sig = tuple(sorted((round(n['x']), round(n['y'])) for n in L['nodes']))
+        groups.setdefault(sig, []).append(L)
+    cen = {}
+    for L in lines:
+        cen.setdefault(L['line'], np.mean([(n['x'], n['y']) for n in L['nodes']], axis=0))
+    nums = sorted(cen)
+    for G in groups.values():
+        if len({L['line'] for L in G}) < 2:
+            continue
+        gl = {L['line'] for L in G}
+        C = cen[G[0]['line']]
+
+        def nearest(ln):
+            lo = [m for m in nums if m < ln and m not in gl]
+            hi = [m for m in nums if m > ln and m not in gl]
+            d = [float(np.hypot(*(C - cen[m]))) for m in lo[-1:] + hi[:1]]
+            return min(d) if d else np.inf
+        sc = sorted(((nearest(L['line']), L['line'], L) for L in G), key=lambda t: t[:2])
+        d0, best = sc[0][0], sc[0][1]
+        clear = np.isfinite(d0) and all(t[0] > 3 * d0 for t in sc[1:] if t[1] != best)
+        for d, ln, L in sc:
+            w = [L['warning']] if L['warning'] else []
+            if ln == best:
+                if clear:
+                    w.append("as L%s tem as mesmas coordenadas (copias desta, nao usadas)"
+                             % ', L'.join(str(t[1]) for t in sc if t[1] != best))
+                else:
+                    w.append("coordenadas iguais as da L%s"
+                             % ', L'.join(str(t[1]) for t in sc if t[1] != ln))
+            elif clear:
+                L['copy_of'] = best
+                for n in L['nodes']:
+                    n['copy_of'] = best
+                w.append("copia provavel da L%d: mesmas coordenadas, e as linhas vizinhas da "
+                         "L%d estao a %.1f km (as da L%d, a %.1f km); nos subarranjos os nodes "
+                         "dela viram os da L%d" % (best, ln, d / 1000.0, best, d0 / 1000.0, best))
+            else:
+                w.append("coordenadas iguais as da L%d" % best)
+            L['warning'] = '; '.join(w)
+
+
+def canonicalKeys(keys, nodes):
+    """ Subarray keys without repeated positions: each node is replaced by
+    the node of the folder at the same position (1 m) from a line that is
+    not a copy (then the lowest line number), and repeats are dropped.
+    Returns (keys sorted, [(key, the node kept in its place)]). """
+    at = {}
+    for k, n in nodes.items():
+        at.setdefault((round(n['x']), round(n['y'])), []).append(k)
+
+    def rank(k):
+        return (nodes[k].get('copy_of') is not None, k)
+    out, seen, changed = [], set(), []
+    for k in sorted(tuple(k) for k in keys):
+        n = nodes.get(k)
+        if n is None:
+            out.append(k)
+            continue
+        c = min(at[(round(n['x']), round(n['y']))], key=rank)
+        if c in seen:                              # already in (via a copy of it, or a repeat)
+            if c != k:
+                changed.append((k, c))
+            continue
+        seen.add(c)
+        out.append(c)
+        if c != k:
+            changed.append((k, c))
+    return sorted(out), changed
+
+
+def canonicalText(changed, nmax=4):
+    """ Warning of canonicalKeys, or '' """
+    if not changed:
+        return ''
+    txt = ', '.join('%d/%d -> %d/%d' % (k + c) for k, c in changed[:nmax])
+    return ("%d node(s) em posicao repetida (arquivo de linha copiado de outra) ficam fora ou "
+            "viram o node da linha original: %s%s" % (
+                len(changed), txt, (' e mais %d' % (len(changed) - nmax))
+                if len(changed) > nmax else ''))
 
 
 def nodeTable(lines):

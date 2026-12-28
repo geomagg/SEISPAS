@@ -1,5 +1,5 @@
 """
-SW Tomografia > Picks por par: phase velocity of the Scholte fundamental mode
+SW Inversion > Picks por par: phase velocity of the Scholte fundamental mode
 for every pair of a subarray from the zero crossings of J0 (pairpick.py),
 guided by the reference curve. QC plots, a pair browser, and the SeaView
 files picks_pares.txt, dispersao_pares.txt and assimetria_pares.txt.
@@ -107,7 +107,7 @@ tambem refaz. Tolerancia, r/&lambda;, SNR e grade so reclassificam (instantaneo)
   </ul></li>
 <li><b>Par</b>: numero, &lt; &gt; (filtrando pelo status escolhido), ou clique num ponto
 dos graficos de cima. A roda do mouse da zoom.</li>
-<li><b>Salvar picks</b> grava, no formato do SeaView:
+<li><b>Salvar picks</b> (verde; confirma numa caixa) grava, no formato do SeaView:
   <ul>
   <li><code>picks_pares.txt</code>: cada cruzamento aceito.</li>
   <li><code>dispersao_pares.txt</code>: c de cada par na grade de frequencias. E linear
@@ -209,12 +209,12 @@ class PairPickWindow(QWidget):
 
         r = QHBoxLayout()
         b = QPushButton('Picar todos os pares')
-        b.setStyleSheet(fk_gui.BTN_GREEN)
+        b.setStyleSheet(fk_gui.BTN_BLUE)
         b.setToolTip('Filtro casado e zeros de J0 em todos os pares de pares.cseis')
         b.clicked.connect(lambda _=False: self.run())
         r.addWidget(b)
         b = QPushButton('Salvar picks')
-        b.setStyleSheet(fk_gui.BTN_BLUE)
+        b.setStyleSheet(fk_gui.BTN_GREEN)
         b.setToolTip('Grava %s, %s e %s nesta pasta (formato do SeaView)'
                      % (pp.PICKS_FILE, pp.DISP_FILE, pp.ASYM_FILE))
         b.clicked.connect(lambda _=False: self.save())
@@ -406,7 +406,10 @@ class PairPickWindow(QWidget):
                    c['sem_cruzamentos'], p['tol'], c['longe_da_referência']))
         if dt is not None:
             txt += ' %.1f s.' % dt
-        txt += (' <b>Ainda nao salvo</b> (botao azul).' if not self.saved else ' Salvo.')
+        txt += (' <b>Ainda nao salvo</b> (botao verde Salvar picks).' if not self.saved else ' Salvo.')
+        zt = pp.zeroPairsText(self.D)
+        if zt:
+            txt += " <font color='#c00000'>%s</font>" % zt
         self._msg(txt)
 
     def _oldFiles(self):
@@ -662,7 +665,9 @@ class PairPickWindow(QWidget):
         self._goto(int(res['pk_pair'][np.flatnonzero(m)[j]]))
 
     # ------------------------------------------------------------ files
-    def save(self):
+    def save(self, quiet=False):
+        """ picks_pares / dispersao_pares / assimetria_pares; a box confirms
+        it unless quiet. True if saved. """
         if self.res is None:
             return False
         disp = os.path.join(self.folder, pp.DISP_FILE)
@@ -691,6 +696,17 @@ class PairPickWindow(QWidget):
             txt += (" <font color='#c00000'>%s sao de picks anteriores (a numeracao dos pares "
                     "pode ser outra): refaca o QC.</font>" % ', '.join(stale))
         self._msg(txt)
+        if not quiet:
+            c = pp.statusCounts(self.res)
+            QMessageBox.information(
+                self, TITLE, 'Picks por par salvos as %s em %s:\n\n%s\n\n%d de %d pares ok '
+                '(%d picks aceitos).%s\n\nProximo passo: 1 - Bessel > Mapas c(x, y, f) e Vs 3D '
+                '(Inverter mapas).' % (
+                    time.strftime('%H:%M:%S'), self.folder,
+                    '\n'.join(os.path.basename(x) for x in paths), c['ok'], self.res['n'],
+                    int(pp.accepted(self.res).sum()),
+                    ('\n\nAtencao: %s sao de picks anteriores: refaca o QC.' % ', '.join(stale))
+                    if stale else ''))
         return True
 
     def savePng(self):
@@ -707,7 +723,7 @@ class PairPickWindow(QWidget):
             ans = QMessageBox.question(
                 self, TITLE, 'Os picks por par nao foram salvos. Salvar agora?',
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
-            if ans == QMessageBox.Cancel or (ans == QMessageBox.Save and not self.save()):
+            if ans == QMessageBox.Cancel or (ans == QMessageBox.Save and not self.save(quiet=True)):
                 ev.ignore()
                 return
         ev.accept()
