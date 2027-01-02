@@ -29,6 +29,7 @@ from qgis.gui import (QgsMapCanvas, QgsMapToolZoom, QgsMapToolPan,
                       QgsMapToolEmitPoint, QgsRubberBand,
                       QgsProjectionSelectionDialog)
 from qgis.core import (QgsProject, QgsVectorLayer, QgsFeatureRequest,
+                       QgsCoordinateTransform, QgsCsException,
                        QgsMarkerSymbol, QgsSingleSymbolRenderer,
                        QgsCoordinateReferenceSystem, QgsField, QgsFeature,
                        QgsGeometry, QgsPointXY, QgsSymbolLayerUtils, QgsRectangle,
@@ -51,6 +52,7 @@ import noise
 import vsg_plot
 import nakamura
 import spectro
+import quake
 import tomo
 import tomo_gui
 import inversion_gui
@@ -211,6 +213,7 @@ NOISE_DEFAULTS = dict(kind='drilling', x=None, y=None, depth=10.0, f0=8.0,
                       beam_cell=None,
                       file_kind=None, data_file='', data_file_obn='', data_file_prm='',
                       hv_file='', hv_params=None, spec_file='', spec_params=None,
+                      quake_file='', quake_params=None,
                       vsg_masters='line', vsg_line=None, vsg_step=1,
                       vsg_rcv='line', vsg_radius=5000.0, vsg_sym=False,
                       vsg_maxlag=None, vsg_plot_mode='window', vsg_root_chosen='',
@@ -639,6 +642,26 @@ trecho calculado.</li>
 H do cabecalho) e cortes dos modos guiados (Vp do fundo) -- nao confundir os
 dois.</li>
 <li><b>Salvar PNG</b> (verde): NOISE/ESPECTROGRAMA.</li>
+</ul>
+<h3>Terremotos no dado</h3>
+<p>Botao <b>Terremotos</b> da barra, <i>Computation &gt; Terremotos no dado...</i>,
+<b>Ctrl+Shift+E</b> ou botao direito numa camada de Load Data &gt; <i>Achar
+terremotos no dado</i>. <b>Buscar no USGS</b> baixa o catalogo publico (precisa
+de internet; so as datas e a magnitude minima sao enviadas) e guarda o .csv em
+NOISE/SISMOS, usado de novo sem internet. O cabecalho precisa ter hora (UTC) e
+coordenadas, e o CRS do projeto precisa ser o do dado.</p>
+<ul>
+<li>Para cada sismo: distancia ao receptor, hora da P (P, Pdif ou PKP) e da S no
+modelo IASP91 e janela das ondas de superficie (U = 4,2 a 2,6 km/s).</li>
+<li><b>visto</b>: energia em 0,5-2 Hz na hora da P, 3 dB acima do maior valor do
+ruido anterior (40 min ou mais). Teste em horas ao acaso no PRM 40200161: 0
+falsos em 261.</li>
+<li><b>possivel</b>: so ondas de superficie (0,04-0,1 Hz). A janela e longa e outro
+sismo ou ruido pode cair nela: no mesmo teste, ~1 em cada 4 por acaso.</li>
+<li><b>degraus no dado</b>: saltos de DC nas emendas dos registros criam energia
+falsa em baixa frequencia; a superficie nao e avaliada.</li>
+<li>Clique num sismo: mapa (distancia e azimute a partir do receptor), as duas
+bandas, espectrograma e a P de perto. Linhas vermelhas = degraus.</li>
 </ul>
 <h3>Modelagem de Ruido</h3>
 <p>Simula uma fonte de ruido continua na lamina d'agua (sonda de perfuracao,
@@ -1605,6 +1628,10 @@ class MainWindow(QMainWindow):
             tip='Espectrograma de um canal (hidrofone, geofone...) ao longo de '
                 'todo o tempo: .cseis em registros (SEG-Y nao concatenado) ou '
                 'continuo; espectro de cada janela nos tempos verdadeiros das amostras')
+        self._addMenuAction(compMenu, 'Terremotos no dado...',
+            lambda _=False: self.findQuakes(), shortcut='Ctrl+Shift+E',
+            tip='Procura num canal continuo os sismos do catalogo do USGS: hora '
+                'prevista da P e das ondas de superficie (IASP91) e energia no dado')
 
         # SW Inversion (Scholte wave) in SEISPAS; toolbar S / SV open SeaView
         tomoMenu = menubar.addMenu('SW Inversion')
@@ -1797,6 +1824,7 @@ class MainWindow(QMainWindow):
         self._vsgWin = None
         self._hvWin = None
         self._specWin = None
+        self._quakeWin = None
 
         self.actionPan = self._addToolAction(
             "pan.png", 'Pan', "Ctrl+1", 'Pan mode', tool=self.tool_pan_tool)
@@ -1958,6 +1986,12 @@ class MainWindow(QMainWindow):
             'longo de todo o tempo, com buracos e registros zerados no lugar (Ctrl+E)')
         self.actionSpec.triggered.connect(lambda: self.spectrogram())
         self.toolbar.addAction(self.actionSpec)
+        self.actionQuake = QAction(self._quakeIcon(), 'Terremotos no dado', self)
+        self.actionQuake.setStatusTip(
+            'Terremotos: sismos do catalogo do USGS procurados num canal de um '
+            '.cseis (em registros ou continuo)')
+        self.actionQuake.triggered.connect(lambda: self.findQuakes())
+        self.toolbar.addAction(self.actionQuake)
         self.actionSuper = QAction(self._letterIcon('S', '#0f5f7a'),
                                    'Supergather (SW Inversion)', self)
         self.actionSuper.setStatusTip(
@@ -2111,6 +2145,27 @@ class MainWindow(QMainWindow):
         p.setPen(QPen(QColor('#333333'), 1))
         p.setBrush(QColor('#ffd400'))
         p.drawPolygon(*pts)
+        p.end()
+        return QIcon(pm)
+
+    @staticmethod
+    def _quakeIcon():
+        """Toolbar icon of Terremotos: a seismogram with P and surface waves."""
+        n = TOOLBAR_ICON_SIZE
+        pm = QPixmap(n, n)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = p.pen()
+        pen.setColor(QColor('#c2410c'))
+        pen.setWidthF(n / 22.0)
+        p.setPen(pen)
+        amp = (0, 0, 0, 0, .35, -.3, .2, -.15, .1, -.1, .1, -.5, .8, -.95, .9, -.7,
+               .45, -.25, .12, 0, 0)
+        pts = [QPoint(int(2 + i * (n - 4) / (len(amp) - 1)), int(n / 2 - a * n * .42))
+               for i, a in enumerate(amp)]
+        for a, b in zip(pts[:-1], pts[1:]):
+            p.drawLine(a, b)
         p.end()
         return QIcon(pm)
 
@@ -8091,6 +8146,79 @@ class MainWindow(QMainWindow):
     def _specClosed(self, *_):
         self._specWin = None
 
+    def findQuakes(self, path=None):
+        """ Computation > Terremotos no dado, toolbar, Layer Order of a data
+        layer (`path`): quake.QuakeWindow on the channels of one .cseis.
+        Catalogs and PNG in <Work Directory>/NOISE/SISMOS. """
+        cfg = self.noiseSettings
+        if path is None:
+            last = next((q for q in (cfg.get('quake_file'), cfg.get('spec_file'))
+                         if q and os.path.isfile(q)), None)
+            start = last or self._dataDir()
+            if not os.path.exists(start):
+                start = self.output_dir or self.input_dir or APP_DIR
+            path, _ = QFileDialog.getOpenFileName(
+                self, 'Terremotos -- um .cseis (em registros ou continuo)',
+                start, 'SeaSeis (*.cseis);;Todos (*)',
+                options=QFileDialog.DontUseNativeDialog)
+            if not path:
+                return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            chans = spectro.readChannels(path)
+        except (OSError, ValueError) as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, quake.TITLE, "Nao foi possivel ler %s:\n%s"
+                                % (os.path.basename(path), e))
+            return
+        QApplication.restoreOverrideCursor()
+        cfg['quake_file'] = path
+        base = self._noiseDir()
+        if base is None:
+            return
+        if self._quakeWin is not None:
+            try:
+                if not self._quakeWin.close():
+                    return                      # still searching
+            except RuntimeError:
+                pass
+        tr = QgsCoordinateTransform(QgsCoordinateReferenceSystem(self.projectCRS),
+                                    QgsCoordinateReferenceSystem('EPSG:4326'), self.project)
+
+        def lonlat(x, y):
+            try:
+                q = tr.transform(QgsPointXY(x, y))
+            except QgsCsException:
+                return 999.0, 999.0
+            return q.x(), q.y()
+
+        def keep(p):
+            cfg['quake_params'] = p
+        win = self._quakeWin = quake.QuakeWindow(
+            self, chans, os.path.join(base, 'SISMOS'), lonlat,
+            params=cfg.get('quake_params'), on_params=keep)
+
+        def closed(*_):
+            if self._quakeWin is win:
+                self._quakeWin = None
+        win.destroyed.connect(closed)
+        win.show()
+
+    def _quakesOfLayer(self, key):
+        """Layer Order > Achar terremotos: one of the files of the layer."""
+        files = [q for q in self._dataLayerFiles(key) if q.lower().endswith('.cseis')]
+        if not files:
+            self.findQuakes()
+            return
+        if len(files) > 1:
+            names = [os.path.basename(q) for q in files]
+            name, ok = QInputDialog.getItem(self, quake.TITLE, 'Arquivo da camada:',
+                                            names, 0, False)
+            if not ok:
+                return
+            files = [files[names.index(name)]]
+        self.findQuakes(files[0])
+
     def _hvLayer(self, recs, path, results=None, label=None):
         """Map layer of the 4C OBNs of the file(s) (f0, A0 once computed)."""
         results = results or {}
@@ -8625,6 +8753,8 @@ class MainWindow(QMainWindow):
                                                        use_sel=True))
                     menu.addAction('Limpar selecao de nodes').triggered.connect(
                         lambda _=False: self._setDataSel(key, set()))
+                menu.addAction('Achar terremotos no dado...').triggered.connect(
+                    lambda _=False: self._quakesOfLayer(key))
                 menu.addSeparator()
             if not self.dynDefs.get(key, {}).get('bathy'):
                 menu.addAction('Layer Preferences (simbolo, cor, tamanho, opacidade)...'
