@@ -50,6 +50,7 @@ import seafloor
 import noise
 import vsg_plot
 import nakamura
+import spectro
 import tomo
 import tomo_gui
 import inversion_gui
@@ -64,12 +65,13 @@ import icons  # noqa: F401 -- registers the ":/icons/..." Qt resources
 # SEISPAS -- map viewer derived from the OBN Design app.
 #
 # Two kinds of layers:
-#   - fixed ascii layers (LAYER_DEFS): PRM receivers and OBN
-#     receivers, from Import layers > New ascii layers;
+#   - ascii receivers layers, from Import layers > New ascii layers: any
+#     number of each type of LAYER_DEFS (PRM receivers, OBN receivers),
+#     each with a user-given name;
 #   - any number of GPKG/OGR layers, from Import layers > Input GPKG layers,
 #     each with a user-given name.
 #
-# The fixed layers are data-driven: every entry in LAYER_DEFS gets its own
+# The ascii types are data-driven: every entry in LAYER_DEFS gets its own
 # Load layers/Preferences menu entries, styling and persisted settings.
 # To add a new ascii point layer, add one entry there -- nothing else.
 # ---------------------------------------------------------------------------
@@ -204,11 +206,11 @@ NOISE_DEFAULTS = dict(kind='drilling', x=None, y=None, depth=10.0, f0=8.0,
                       whiten=True, k=8, dmax=None, dir_src_depth=10.0,
                       seaview='', plot_line=None, plot_fmin=None, plot_fmax=None,
                       plot_detrend=True,
-                      receivers='obn_receivers', beam_nfreq=16,
+                      receivers='obn_receivers', receivers_file='', beam_nfreq=16,
                       beam_mode='strong', beam_phase=True, beam_margin=None,
                       beam_cell=None,
                       file_kind=None, data_file='', data_file_obn='', data_file_prm='',
-                      hv_file='', hv_params=None,
+                      hv_file='', hv_params=None, spec_file='', spec_params=None,
                       vsg_masters='line', vsg_line=None, vsg_step=1,
                       vsg_rcv='line', vsg_radius=5000.0, vsg_sym=False,
                       vsg_maxlag=None, vsg_plot_mode='window', vsg_root_chosen='',
@@ -276,11 +278,18 @@ camada entra no topo do Layer Order e pode ser renomeada depois (botao
 direito &gt; Renomear camada). Nome e estilo ficam lembrados para a
 proxima vez que o mesmo arquivo for carregado.</p>
 <p><b>Import layers > New ascii layers</b> (arquivo .txt delimitado por
-espacos/tabs) -- carrega <b>PRM receivers</b> e <b>OBN receivers</b>.
+espacos/tabs) -- carrega <b>PRM receivers</b> e <b>OBN receivers</b>, quantos
+arquivos quiser de cada tipo. Cada arquivo vira uma camada com o <b>nome</b>
+que voce der (o do arquivo e sugerido) e as anteriores ficam no mapa;
+renomear, estilo e remover: botao direito no Layer Order. Ler de novo um
+arquivo que ja esta no mapa atualiza a camada dele. Nome e estilo ficam
+lembrados por arquivo. Na modelagem de ruido, <b>Receptores</b> lista cada
+camada pelo nome; quando o dado nao traz coordenadas e o mesmo linha + node
+existe em varias camadas do mesmo tipo, vale a ultima carregada.
 Atalho na barra de ferramentas: o botao <b>R</b> azul (Receptores) -- clique
 (esquerdo ou direito) e escolha <b>Carregar OBN receivers</b> ou <b>Carregar
 PRM receivers</b>. O dialogo abre na <b>Work Directory</b> ja com o arquivo
-selecionado: o carregado antes para essa camada ou, se nao houver, o .txt da
+selecionado: o ultimo carregado desse tipo ou, se nao houver, o .txt da
 pasta cujo nome contem <code>obn</code> (ou <code>prm</code>) e
 <code>rec</code> (ex.: <code>OBN_receivers.txt</code>).
 Formato esperado do .txt:</p>
@@ -305,8 +314,8 @@ campo depth; Load Data, campo lamina_dagua) -- o campo e sugerido pelo nome
 vizinhos, peso 1/d&sup2;) os valores numa grade regular e gera, da MESMA
 grade, um <b>raster</b> e as <b>curvas de nivel</b> (marching squares), como
 camadas separadas no Layer Order, salvas em
-<code>GPKG_out/batimetria_obn.gpkg</code> / <code>_contour.gpkg</code> (ou
-<code>batimetria_prm...</code>) na Work Directory. Calcular de novo substitui o
+<code>GPKG_out/batimetria_&lt;camada&gt;_&lt;campo&gt;.gpkg</code> /
+<code>_contour.gpkg</code> na Work Directory. Calcular de novo substitui o
 resultado anterior daquela camada.</p>
 <p><b>Curvas de nivel</b> (icone na barra, Ctrl+0) -- escolhe o raster de
 batimetria e abre o dialogo das curvas: equidistancia (automatica =
@@ -604,6 +613,33 @@ ruido (direcao, beamforming, VSG): em <b>Tipo de ruido</b> escolha <b>Dados
 gravados (DATA)</b>. Esses dialogos leem as amostras inteiras na memoria --
 num arquivo muito longo isso pode demorar. Os arquivos de DATA nunca
 aparecem em <i>Apagar ruidos e derivados</i>.</p>
+<h3>Espectrograma (todo o tempo)</h3>
+<p>Botao <b>Espectrograma</b> da barra (ao lado do H/V), <i>Computation &gt;
+Espectrograma (todo o tempo)...</i> ou <b>Ctrl+E</b>: escolha um .cseis
+<b>em registros</b> (export SEG-Y nao concatenado, cada traco com o seu tempo
+nos cabecalhos) ou <b>continuo</b> (DATA/LINHAS). A janela mostra o
+espectrograma de um canal (receptor x sensor, o hidrofone primeiro) em todo o
+intervalo de tempo do arquivo: <b>branco</b> = sem registro (ou janela
+incompleta), <b>cinza</b> = registros zerados (sem sinal).</p>
+<ul>
+<li>Janelas de registros inteiros e consecutivos com sinal (padrao 120 s,
+passo 60 s). Resolucao ~1,5/T: 120 s -&gt; 0,0125 Hz; infragravidade
+(&lt; 0,03 Hz) pede 600 s ou mais.</li>
+<li>Os registros nao sao emendados nem interpolados: o espectro de cada janela
+e a transformada de Fourier nos <b>tempos verdadeiros</b> das amostras (DFT nao
+uniforme), depois de tirar media e tendencia, Hann; PSD em dB rel. 1 un²/Hz
+(sem calibracao). Registros de 10 s a 64 ms tem 157 amostras para 156,25
+intervalos: emendar deslocaria todas as frequencias 0,48 % e interpolar perde
+ate ~6 dB perto de Nyquist. Limite: perto de Nyquist o piso pode ler 1-4 dB
+alto quando a banda baixa esta ~45 dB acima.</li>
+<li>Ao lado: mediana e 10-90 % das janelas; <b>clique numa coluna</b> e o
+espectro dela aparece em vermelho. <b>So com sinal</b> limita o tempo ao
+trecho calculado.</li>
+<li><b>Linhas da lamina</b>: ressonancias f_n = (2n-1) c_w/4H (fundo rigido,
+H do cabecalho) e cortes dos modos guiados (Vp do fundo) -- nao confundir os
+dois.</li>
+<li><b>Salvar PNG</b> (verde): NOISE/ESPECTROGRAMA.</li>
+</ul>
 <h3>Modelagem de Ruido</h3>
 <p>Simula uma fonte de ruido continua na lamina d'agua (sonda de perfuracao,
 navio, bomba...) gravada por todos os OBNs e estima de onde ela vem pela
@@ -1330,7 +1366,8 @@ class MainWindow(QMainWindow):
         # key -> visible on the map (toggled in the LAYER ORDER panel)
         self.layerVisible = {}
 
-        # layers added with Input GPKG layers: key 'gpkg_<n>' -> dict(title
+        # layers added with New ascii layers (key 'ascii_<n>', 'ascii' = its
+        # LAYER_DEFS type) or Input GPKG layers: key 'gpkg_<n>' -> dict(title
         # (the nickname), geom 'point'/'line'/'polygon', source, file,
         # visible). gpkgStyles remembers nickname + style per source, so
         # loading the same file/table again restores them (persisted).
@@ -1344,6 +1381,7 @@ class MainWindow(QMainWindow):
         self.noiseSettings['tomo'] = {}             # own dict (SW Inversion)
         self._prevMapTool = None
         self._gpkgCounter = 0
+        self._asciiCounter = 0
 
         # on-canvas LAYER ORDER panel and legend (same idea as nodesqc):
         # layerOrder is top-first; panelGeom keeps where the user dragged/
@@ -1562,6 +1600,11 @@ class MainWindow(QMainWindow):
             lambda _=False: self.nakamuraHV(),
             tip='H/V e P/Z do ruido ambiente de um OBN 4C (.cseis com '
                 'hidrofone, Z, crossline e inline): f0 e A0 com criterios SESAME')
+        self._addMenuAction(compMenu, 'Espectrograma (todo o tempo)...',
+            lambda _=False: self.spectrogram(), shortcut='Ctrl+E',
+            tip='Espectrograma de um canal (hidrofone, geofone...) ao longo de '
+                'todo o tempo: .cseis em registros (SEG-Y nao concatenado) ou '
+                'continuo; espectro de cada janela nos tempos verdadeiros das amostras')
 
         # SW Inversion (Scholte wave) in SEISPAS; toolbar S / SV open SeaView
         tomoMenu = menubar.addMenu('SW Inversion')
@@ -1697,9 +1740,10 @@ class MainWindow(QMainWindow):
             tip='seaview.sh (OpenSeaSeis) usado para plotar o ruido')
         stylesMenu = prefMenu.addMenu('Layer Preferences')
         for key, d in LAYER_DEFS.items():
-            self._addMenuAction(stylesMenu, '%s...' % d['title'],
+            self._addMenuAction(stylesMenu, '%s (padrao das novas camadas)...' % d['title'],
                                 lambda _=False, k=key: self.editLayerStyle(k),
-                                tip='Symbol, color, size and opacity of %s' % d['title'])
+                                tip='Estilo padrao das proximas camadas %s; as ja '
+                                    'carregadas: botao direito no Layer Order' % d['title'])
 
         # Help
         helpMenu = menubar.addMenu('&Help')
@@ -1752,6 +1796,7 @@ class MainWindow(QMainWindow):
         self._vsgIndex = None
         self._vsgWin = None
         self._hvWin = None
+        self._specWin = None
 
         self.actionPan = self._addToolAction(
             "pan.png", 'Pan', "Ctrl+1", 'Pan mode', tool=self.tool_pan_tool)
@@ -1907,6 +1952,12 @@ class MainWindow(QMainWindow):
             'e calcular H/V, P/Z e espectros, um OBN por vez')
         self.actionHV.triggered.connect(lambda: self.nakamuraHV())
         self.toolbar.addAction(self.actionHV)
+        self.actionSpec = QAction(self._spectroIcon(), 'Espectrograma (todo o tempo)', self)
+        self.actionSpec.setStatusTip(
+            'Espectrograma: um canal de um .cseis (em registros ou continuo) ao '
+            'longo de todo o tempo, com buracos e registros zerados no lugar (Ctrl+E)')
+        self.actionSpec.triggered.connect(lambda: self.spectrogram())
+        self.toolbar.addAction(self.actionSpec)
         self.actionSuper = QAction(self._letterIcon('S', '#0f5f7a'),
                                    'Supergather (SW Inversion)', self)
         self.actionSuper.setStatusTip(
@@ -2063,6 +2114,31 @@ class MainWindow(QMainWindow):
         p.end()
         return QIcon(pm)
 
+    @staticmethod
+    def _spectroIcon():
+        """Toolbar icon of Espectrograma: a small time x frequency image."""
+        n = TOOLBAR_ICON_SIZE
+        pm = QPixmap(n, n)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        cols = ('#30123b', '#4662d7', '#1ac7c2', '#a2fc3c', '#fabb37', '#e4460a', '#7a0403')
+        m = int(n * 0.08)
+        nx, ny = 8, 6
+        cw, chh = (n - 2 * m) / nx, (n - 2 * m) / ny
+        for i in range(nx):
+            for j in range(ny):
+                # strong low band, a ridge drifting in time, weaker at the top
+                v = 5.6 - 1.0 * j + 1.6 * math.exp(-((j - 1.5 - 0.35 * i) ** 2)) \
+                    + 0.6 * math.sin(1.7 * i + j)
+                c = cols[max(0, min(len(cols) - 1, int(round(v))))]
+                p.fillRect(int(m + i * cw), int(n - m - (j + 1) * chh),
+                           int(math.ceil(cw)), int(math.ceil(chh)), QColor(c))
+        p.setPen(QPen(QColor('#333333'), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(m, m, n - 2 * m - 1, n - 2 * m - 1)
+        p.end()
+        return QIcon(pm)
+
     def _addToolAction(self, icon, text, shortcut, tip, tool=None, slot=None):
         act = QAction(self._toolbarIcon(icon), text, self)
         act.setShortcut(shortcut)
@@ -2079,62 +2155,123 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Layer management
     # ------------------------------------------------------------------
-    def loadLayer(self, key, fmt):
-        """Ask for a file and load it as layer `key` (fmt: 'gpkg' or 'txt')."""
-        title = LAYER_DEFS[key]['title']
-        if LAYER_DEFS[key].get('crs_warning') and not self._confirmProjectCRS(title):
+    def loadLayer(self, kind, fmt):
+        """ Import layers > New ascii layers: pick one or more files of type
+        `kind` (LAYER_DEFS key); each becomes its own layer, with a name
+        asked for (the file name is suggested; Cancel skips the file). The
+        layers already loaded stay -- only the same file read again updates
+        its own layer. """
+        title = LAYER_DEFS[kind]['title']
+        if LAYER_DEFS[kind].get('crs_warning') and not self._confirmProjectCRS(title):
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self, 'Open %s file' % title, self._layerStartPath(key, fmt),
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, 'Open %s file(s)' % title, self._layerStartPath(kind, fmt),
             options=QFileDialog.DontUseNativeDialog)
-        if not path:
-            return
-
-        if fmt == 'txt' and LAYER_DEFS[key].get('txt_layouts'):
-            layer = self._readColumnsTxt(path, key)
+        loaded = []
+        for path in paths:
+            layer = self._readAscii(path, kind)
             if layer is None:
-                return
-        elif fmt == 'txt':
-            # header row with (at least) x, y columns; any other column
-            # is auto-detected and
-            # kept as an attribute, readable with the Info tool.
-            url = QUrl.fromLocalFile(path)
-            query = QUrlQuery()
-            for k, v in (('type', 'regexp'), ('delimiter', r'\s+'),
-                         ('crs', self.projectCRS), ('spatialIndex', 'yes'),
-                         ('xField', 'x'), ('yField', 'y')):
-                query.addQueryItem(k, v)
-            url.setQuery(query)
-            layer = QgsVectorLayer(url.toString(), key, 'delimitedtext')
-        else:
-            layer = QgsVectorLayer(path, key, 'ogr')
+                continue
+            same = self._asciiKeyOfFile(path, kind)
+            saved = self.gpkgStyles.get(self._asciiSource(path, kind), {})
+            default = (self._title(same) if same else saved.get('name')
+                       or os.path.splitext(os.path.basename(path))[0])
+            name, ok = QInputDialog.getText(
+                self, '%s -- nome da camada' % title,
+                "Arquivo: %s  (%d pontos)\n%s\nNome da camada no mapa:"
+                % (os.path.basename(path), layer.featureCount(),
+                   "Este arquivo ja esta no mapa: a camada dele sera atualizada.\n"
+                   if same else ""),
+                QLineEdit.Normal, default)
+            if not ok:
+                continue
+            key = self._addAsciiLayer(layer, name.strip() or default, path, kind)
+            loaded.append("%s (%d)" % (self._title(key), layer.featureCount()))
+        if loaded:
+            self._fullZoomSoon()
+            self._saveParams()
+            self.statusbar.showMessage('%s: %s' % (title, ', '.join(loaded)), 8000)
 
+    def _readAscii(self, path, kind):
+        """ The ascii file as a point layer, or None after a message. """
+        if LAYER_DEFS[kind].get('txt_layouts'):
+            return self._readColumnsTxt(path, kind)
+        # header row with (at least) x, y columns; any other column is
+        # auto-detected and kept as an attribute, readable with the Info tool
+        url = QUrl.fromLocalFile(path)
+        query = QUrlQuery()
+        for k, v in (('type', 'regexp'), ('delimiter', r'\s+'),
+                     ('crs', self.projectCRS), ('spatialIndex', 'yes'),
+                     ('xField', 'x'), ('yField', 'y')):
+            query.addQueryItem(k, v)
+        url.setQuery(query)
+        layer = QgsVectorLayer(url.toString(), kind, 'delimitedtext')
         if not layer.isValid():
             QMessageBox.warning(self, "Layers", "%s file NOT loaded:\n%s"
-                                % (title, path))
-            return
+                                % (LAYER_DEFS[kind]['title'], path))
+            return None
+        return layer
 
-        old = self.layers.pop(key, None)
-        if old is not None:
-            self.project.removeMapLayer(old.id())
+    @staticmethod
+    def _asciiSource(path, kind):
+        """Key of an ascii file in gpkgStyles (remembered name + style)."""
+        return 'ascii:%s:%s' % (kind, os.path.abspath(path))
+
+    def _asciiKeyOfFile(self, path, kind):
+        """Loaded layer of this same file and type, or None."""
+        src = self._asciiSource(path, kind)
+        return next((k for k, d in self.dynDefs.items()
+                     if d.get('ascii') and d['source'] == src), None)
+
+    def _asciiKeys(self, kind):
+        """Loaded ascii layers of type `kind`, the last loaded first."""
+        return [k for k in reversed(list(self.dynDefs))
+                if self.dynDefs[k].get('ascii') == kind and k in self.layers]
+
+    def _receiverType(self, key):
+        """LAYER_DEFS type ('obn_receivers'/'prm_receivers') of a layer."""
+        return self.dynDefs.get(key, {}).get('ascii')
+
+    def _addAsciiLayer(self, layer, name, path, kind):
+        """ Put an ascii layer on the map, on top of the layer order; the
+        same file already loaded is replaced in place. Returns its key. """
+        source = self._asciiSource(path, kind)
+        key = self._asciiKeyOfFile(path, kind)
+        if key:
+            self.project.removeMapLayer(self.layers.pop(key).id())
+        else:
+            self._asciiCounter += 1
+            key = 'ascii_%d' % self._asciiCounter
+            st = dict(self.styles[kind], color=QColor(self.styles[kind]['color']),
+                      width=0.5, fill=False)
+            used = {self.styles[k]['color'].name() for k in self.layers
+                    if self._receiverType(k)}
+            if st['color'].name() in used:      # tell it from the others
+                st['color'] = QColor(next(
+                    (c for c in GPKG_COLORS if c not in used),
+                    GPKG_COLORS[self._asciiCounter % len(GPKG_COLORS)]))
+            self._restoreStyle(st, self.gpkgStyles.get(source, {}))
+            self.styles[key] = st
+            self.layerOrder.insert(0, key)
+            self._setVisible(key, True)
+        title = self._uniqueTitle(name, skip_key=key)
+        self.dynDefs[key] = dict(title=title, geom='point', source=source,
+                                 file=path, ascii=kind)
+        layer.setName(title)
         layer.setCustomProperty('prm_file', path)   # used to name snapshots
         self.project.addMapLayer(layer, False)
         self.layers[key] = layer
         self._applyStyle(key)
-
-        self._setVisible(key, True)
-        self._fullZoomSoon()
-        self.statusbar.showMessage('%s loaded: %s (%d features)'
-                                   % (title, os.path.basename(path),
-                                      layer.featureCount()), 5000)
+        self._rememberGpkg(key)
+        return key
 
     def _layerStartPath(self, key, fmt):
-        """ Where the "Open file" dialog of layer `key` starts: the file
-        loaded before for it, if still there; else a file of the Work
+        """ Where the "Open file" dialog of type `key` starts: the last file
+        loaded of that type, if still there; else a file of the Work
         Directory whose name looks like it (e.g. OBN_receivers*.txt for
         obn_receivers: has both 'obn' and 'rec'); else the Work Directory."""
-        layer = self.layers.get(key)
-        prev = layer.customProperty('prm_file') if layer is not None else None
+        keys = self._asciiKeys(key)
+        prev = self.dynDefs[keys[0]]['file'] if keys else None
         if prev and os.path.isfile(prev):
             return prev
         d = self.input_dir
@@ -2321,7 +2458,7 @@ class MainWindow(QMainWindow):
             self.project.removeMapLayer(layer.id())
         self._setVisible(key, False)
         self.layerVisible.pop(key, None)
-        if key in self.dynDefs:          # GPKG layers exist only while loaded
+        if key in self.dynDefs:          # these exist only while loaded
             del self.dynDefs[key]
             self.styles.pop(key, None)
             if key in self.layerOrder:
@@ -2401,14 +2538,7 @@ class MainWindow(QMainWindow):
         st = dict(color=QColor(color), size=2.0, opacity=1.0, shape='circle',
                   width=0.6, fill=False)
         saved = self.gpkgStyles.get(uri, {})
-        if QColor(saved.get('color') or '').isValid():
-            st['color'] = QColor(saved['color'])
-        for k in ('size', 'opacity', 'width'):
-            if isinstance(saved.get(k), (int, float)):
-                st[k] = saved[k]
-        if saved.get('shape') in dict(MARKER_SHAPES):
-            st['shape'] = saved['shape']
-        st['fill'] = bool(saved.get('fill', st['fill']))
+        self._restoreStyle(st, saved)
         self.styles[key] = st
         layer.setName(title)
         layer.setCustomProperty('prm_file', path)
@@ -2420,8 +2550,20 @@ class MainWindow(QMainWindow):
         self._rememberGpkg(key)
         return key
 
+    @staticmethod
+    def _restoreStyle(st, saved):
+        """Put the remembered style `saved` (gpkgStyles entry) into `st`."""
+        if QColor(saved.get('color') or '').isValid():
+            st['color'] = QColor(saved['color'])
+        for k in ('size', 'opacity', 'width'):
+            if isinstance(saved.get(k), (int, float)):
+                st[k] = saved[k]
+        if saved.get('shape') in dict(MARKER_SHAPES):
+            st['shape'] = saved['shape']
+        st['fill'] = bool(saved.get('fill', st['fill']))
+
     def _rememberGpkg(self, key):
-        """Store nickname + style of a GPKG layer by its source."""
+        """Store nickname + style of a GPKG or ascii layer by its source."""
         d = self.dynDefs.get(key)
         if d is None or d.get('generated'):
             return
@@ -2432,7 +2574,7 @@ class MainWindow(QMainWindow):
             fill=st['fill'])
 
     def renameLayer(self, key):
-        """Layer Order > Renomear camada: change a GPKG layer's nickname."""
+        """Layer Order > Renomear camada: change a layer's name."""
         d = self.dynDefs.get(key)
         if d is None:
             return
@@ -2540,8 +2682,8 @@ class MainWindow(QMainWindow):
                 continue
             if key.startswith('gpkg_'):
                 kind = 'importada'
-            elif key in LAYER_DEFS:
-                kind = 'carregada'
+            elif d.get('ascii'):
+                kind = 'carregada, %s' % LAYER_DEFS[d['ascii']]['title']
             elif d.get('data'):
                 kind = 'carregada, Load Data'
             else:
@@ -2584,7 +2726,7 @@ class MainWindow(QMainWindow):
         prev = last.get('_layer')
         i = next((k for k, c in enumerate(cands) if self._title(c[0]) == prev), None)
         if i is None:
-            i = next((k for k, c in enumerate(cands) if c[0] in BATHY_SOURCES), 0)
+            i = next((k for k, c in enumerate(cands) if self._receiverType(c[0])), 0)
         lay_box.setCurrentIndex(i)
         fill()
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
@@ -2598,13 +2740,12 @@ class MainWindow(QMainWindow):
         name = self._title(key)
         last = dict(last, _layer=name, **{name: field})
         self.noiseSettings['bathy_last'] = last
-        if key in BATHY_SOURCES and 'layer' not in BATHY_SOURCES[key] and \
-                BATHY_SOURCES[key]['field'] == field:
-            return key                       # OBN / PRM receivers as before
         tag = re.sub(r'[^A-Za-z0-9]+', '_', "%s_%s" % (name, field)).strip('_').lower()
         src = 'lyr_' + tag
         BATHY_SOURCES[src] = dict(field=field, tag=tag, name=name, layer=key)
-        self.bathySettings.setdefault(src, dict(BATHY_DEFAULTS))
+        # a receivers layer starts from the settings kept for its type
+        self.bathySettings.setdefault(src, dict(
+            self.bathySettings.get(self._receiverType(key)) or BATHY_DEFAULTS))
         return src
 
     def _bathyPoints(self, src):
@@ -4023,13 +4164,12 @@ class MainWindow(QMainWindow):
         is none. """
         n = len(x)
         rid, rx, ry, rz = [], [], [], []
-        for key in NOISE_RECEIVERS:
-            if key in self.layers:
-                a, b, c, d = self._receiverArrays(key)
-                rid += a
-                rx += b
-                ry += c
-                rz += d
+        for key in self._noiseReceiverKeys():
+            a, b, c, d = self._receiverArrays(key)
+            rid += a
+            rx += b
+            ry += c
+            rz += d
         dist = np.full(n, np.inf)
         depth = np.full(n, np.nan)
         out = [''] * n
@@ -4510,7 +4650,7 @@ class MainWindow(QMainWindow):
                 for p in paths):
             data['meta']['kind'] = 'data'   # no .json: recorded data (modelled noise has one)
         x, y, z = self._fillFromReceivers(data['ids'], data['x'], data['y'],
-                                          data['z'], data['meta'].get('receivers'))
+                                          data['z'], data['meta'])
         bad = np.isnan(x) | np.isnan(y)
         if bad.any():
             raise ValueError(
@@ -4521,19 +4661,21 @@ class MainWindow(QMainWindow):
         data.update(x=x, y=y, z=z)
         return data
 
-    def _fillFromReceivers(self, ids, x, y, z, first=None):
+    def _fillFromReceivers(self, ids, x, y, z, meta=None):
         """ Copies of x, y, z (depth) with the NaNs taken from the loaded
-        receivers layers (same line + node): first the layer `first`, then
-        OBN, then PRM. """
+        receivers layers (same line + node): first the file, then the type
+        the noise was modelled at (`meta`), then OBN, then PRM; within a
+        type the last loaded first. """
         x, y, z = (np.array(v, dtype=float) for v in (x, y, z))
         miss = np.isnan(x) | np.isnan(y) | np.isnan(z)
-        order = sorted(NOISE_RECEIVERS, key=lambda k: k != first)
+        meta = meta or {}
+        order = sorted(self._noiseReceiverKeys(), key=lambda k: (
+            self.dynDefs[k]['file'] != meta.get('receivers_file'),
+            self._receiverType(k) != meta.get('receivers')))
         lines, obns = noise.lineObn(ids)
         for key in order:
             if not miss.any():
                 break
-            if key not in self.layers:
-                continue
             rids, rx, ry, rz = self._receiverArrays(key)
             ln2, ob2 = noise.lineObn(rids)
             where = {(a, b): i for i, (a, b) in enumerate(zip(ln2, ob2))}
@@ -4571,8 +4713,17 @@ class MainWindow(QMainWindow):
         return ids, xs, ys, zs
 
     def _noiseReceiverKeys(self):
-        """Loaded receiver layers the noise can be modelled at."""
-        return [k for k in NOISE_RECEIVERS if k in self.layers]
+        """ Loaded receivers layers: OBN, then PRM, the last loaded of each
+        type first. """
+        return [k for kind in NOISE_RECEIVERS for k in self._asciiKeys(kind)]
+
+    def _chosenReceivers(self, keys):
+        """ The layer of `keys` used last in the noise dialogs: same file,
+        else same type, else the first. """
+        cfg = self.noiseSettings
+        return min(keys, key=lambda k: (
+            self.dynDefs[k]['file'] != cfg.get('receivers_file'),
+            self._receiverType(k) != cfg.get('receivers')))
 
     def _needReceivers(self, title):
         if self._noiseReceiverKeys():
@@ -4640,7 +4791,7 @@ class MainWindow(QMainWindow):
             return
         lay.dataProvider().addFeatures(feats)
         lay.updateExtents()
-        rec = 'PRM' if key == 'prm_receivers' else 'OBN'
+        rec = 'PRM' if self._receiverType(key) == 'prm_receivers' else 'OBN'
         self._addGeneratedLayer(
             'ms_lines', 'Linha(s) do microssismo -- %s (%s)'
             % (", ".join(map(str, got)), rec), lay, path or '', 'line',
@@ -4651,7 +4802,9 @@ class MainWindow(QMainWindow):
         self.map_canvas.setMapTool(self._prevMapTool or self.tool_pan_tool)
         cfg = self.noiseSettings
         keys = self._noiseReceiverKeys()
-        key = cfg.get('receivers') if cfg.get('receivers') in keys else keys[0]
+        if not keys:
+            return
+        key = self._chosenReceivers(keys)
         ids, xs, ys, _ = self._receiverArrays(key)
         if ids:
             d = np.hypot(np.asarray(xs) - point.x(), np.asarray(ys) - point.y())
@@ -4660,7 +4813,7 @@ class MainWindow(QMainWindow):
             if d[i] > tol:
                 self.statusbar.showMessage(
                     "Nenhum receptor de %s perto do clique (mais proximo a "
-                    "%.0f m)" % (LAYER_DEFS[key]['title'], d[i]), 10000)
+                    "%.0f m)" % (self._title(key), d[i]), 10000)
             else:
                 line = int(noise.lineObn([ids[i]])[0][0])
                 try:
@@ -4697,10 +4850,10 @@ class MainWindow(QMainWindow):
         def set_receivers(key):
             ids_, rx_, ry_, rz_ = self._receiverArrays(key)
             rcv.update(key=key, ids=ids_, rx=rx_, ry=ry_, rz=rz_)
-        set_receivers(cfg['receivers'] if cfg['receivers'] in keys else keys[0])
+        set_receivers(self._chosenReceivers(keys))
         if len(keys) == 1 and len(rcv['ids']) < 3:
             QMessageBox.warning(self, title, "Menos de 3 receptores com "
-                                "profundidade em %s." % LAYER_DEFS[rcv['key']]['title'])
+                                "profundidade em %s." % self._title(rcv['key']))
             return
         rx, ry = rcv['rx'], rcv['ry']
         if xy is None:
@@ -4712,7 +4865,8 @@ class MainWindow(QMainWindow):
         form = QFormLayout(dlg)
         rcv_combo = QComboBox()
         for k in keys:
-            rcv_combo.addItem(LAYER_DEFS[k]['title'], k)
+            rcv_combo.addItem('%s  (%s)' % (
+                self._title(k), LAYER_DEFS[self._receiverType(k)]['title']), k)
         rcv_combo.setCurrentIndex(max(0, rcv_combo.findData(rcv['key'])))
         rcv_combo.setToolTip("Posicoes (X, Y, profundidade) onde o ruido e "
                              "registrado")
@@ -4801,7 +4955,7 @@ class MainWindow(QMainWindow):
         ids, rx, ry, rz = rcv['ids'], rcv['rx'], rcv['ry'], rcv['rz']
         if len(ids) < 3:
             QMessageBox.warning(self, title, "Menos de 3 receptores com "
-                                "profundidade em %s." % LAYER_DEFS[rcv['key']]['title'])
+                                "profundidade em %s." % self._title(rcv['key']))
             return
         if fmax.value() <= fmin.value() or fmax.value() >= fs.value() / 2:
             QMessageBox.warning(self, title,
@@ -4812,7 +4966,8 @@ class MainWindow(QMainWindow):
                    depth=sz.value(), f0=f0.value(), fmin=fmin.value(),
                    fmax=fmax.value(), duration=dur.value(), fs=fs.value(),
                    c=c.value(), snr=snr.value(), ghost=ghost.isChecked(),
-                   receivers=rcv['key'])
+                   receivers=self._receiverType(rcv['key']),
+                   receivers_file=self.dynDefs[rcv['key']]['file'])
         self._saveParams()
         if len(ids) * dur.value() * fs.value() * 4 > 2e9:
             QMessageBox.warning(self, title, "Grande demais (> 2 GB): reduza a "
@@ -4830,7 +4985,7 @@ class MainWindow(QMainWindow):
             return
 
         progress = QProgressDialog("Propagando o ruido ate os receptores (%s)..."
-                                   % LAYER_DEFS[rcv['key']]['title'], "Cancelar",
+                                   % self._title(rcv['key']), "Cancelar",
                                    0, len(ids), self)
         progress.setWindowTitle(title)
         progress.setWindowModality(Qt.WindowModal)
@@ -4854,7 +5009,7 @@ class MainWindow(QMainWindow):
             if traces is None:
                 return
             stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-            tag = 'prm_' if rcv['key'] == 'prm_receivers' else ''
+            tag = 'prm_' if self._receiverType(rcv['key']) == 'prm_receivers' else ''
             path = os.path.join(out_dir, 'ruido_%s%s_%s.cseis'
                                 % (tag, cfg['kind'], stamp))
             meta = dict(cfg, source=list(src), created=stamp)
@@ -4870,7 +5025,7 @@ class MainWindow(QMainWindow):
             "Ruido gerado: %s" % noise.NOISE_TYPES[cfg['kind']],
             "Fonte: X %.1f  Y %.1f  profundidade %.1f m" % src,
             "%d receptores (%s) x %.0f s a %.0f Hz (%d amostras)"
-            % (len(ids), LAYER_DEFS[rcv['key']]['title'], cfg['duration'],
+            % (len(ids), self._title(rcv['key']), cfg['duration'],
                cfg['fs'], traces.shape[1]),
             "Arquivo: %s" % path,
             "",
@@ -4913,7 +5068,7 @@ class MainWindow(QMainWindow):
                 ids_ = [i for i, k in zip(ids_, m) if k]
                 rx_, ry_, rz_ = (np.asarray(a)[m] for a in (rx_, ry_, rz_))
             rcv.update(ids=ids_, rx=rx_, ry=ry_, rz=rz_, lines=want)
-        set_receivers(cfg['receivers'] if cfg['receivers'] in keys else keys[0])
+        set_receivers(self._chosenReceivers(keys))
 
         dlg = QDialog(self)
         dlg.setWindowTitle("Modelagem de ruido -- microssismo (swell, mar local, "
@@ -4944,7 +5099,8 @@ class MainWindow(QMainWindow):
 
         rcv_combo = QComboBox()
         for k in keys:
-            rcv_combo.addItem(LAYER_DEFS[k]['title'], k)
+            rcv_combo.addItem('%s  (%s)' % (
+                self._title(k), LAYER_DEFS[self._receiverType(k)]['title']), k)
         rcv_combo.setCurrentIndex(max(0, rcv_combo.findData(rcv['key'])))
         left.addRow("Receptores:", rcv_combo)
         lines_edit.setPlaceholderText("todas  (ex.: 1281  ou  1281, 1301  ou  1281-1301)")
@@ -5247,7 +5403,8 @@ class MainWindow(QMainWindow):
                     vert_c=vert_c.value(), snr=snr.value())
         cfg.update({P + k: v for k, v in vals.items()})
         cfg[P + 'version'] = noise.MICRO_VERSION
-        cfg['receivers'] = rcv['key']
+        cfg['receivers'] = self._receiverType(rcv['key'])
+        cfg['receivers_file'] = self.dynDefs[rcv['key']]['file']
         cfg[P + 'lines'] = lines_edit.text().strip()
         self._saveParams()
         if res == PICK_LINE:            # back here after the click
@@ -5260,7 +5417,7 @@ class MainWindow(QMainWindow):
         if len(ids) < 3:
             QMessageBox.warning(self, title, "Menos de 3 receptores com "
                                 "profundidade em %s%s." % (
-                                    LAYER_DEFS[rcv['key']]['title'],
+                                    self._title(rcv['key']),
                                     " nas linhas %s" % lines_edit.text()
                                     if rcv['lines'] else ""))
             return
@@ -5312,14 +5469,15 @@ class MainWindow(QMainWindow):
                 return
             traces, minfo = res
             stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-            tag = 'prm_' if rcv['key'] == 'prm_receivers' else ''
+            tag = 'prm_' if self._receiverType(rcv['key']) == 'prm_receivers' else ''
             if rcv['lines']:
                 got = sorted(set(noise.lineObn(ids)[0].tolist()))
                 tag += ('L%04d_' % got[0] if len(got) == 1 else
                         'L%04d-%04d_' % (got[0], got[-1]))
             path = os.path.join(out_dir, 'microssismo_%s%s.cseis' % (tag, stamp))
             meta = dict(vals, kind='microseism', c=vals['c_w'],
-                        receivers=rcv['key'], created=stamp,
+                        receivers=cfg['receivers'],
+                        receivers_file=cfg['receivers_file'], created=stamp,
                         lines=sorted(set(noise.lineObn(ids)[0].tolist()))
                         if rcv['lines'] else None,
                         model_version=noise.MICRO_VERSION,
@@ -5356,7 +5514,7 @@ class MainWindow(QMainWindow):
             lines.append("Velocidade de fase no pico: " + ", ".join(
                 "%s %.0f m/s" % kv for kv in minfo['c_at_peak'].items()))
         lines += ["%d receptores (%s) x %.0f s a %.1f Hz"
-                  % (len(ids), LAYER_DEFS[rcv['key']]['title'],
+                  % (len(ids), self._title(rcv['key']),
                      vals['duration'], vals['fs']),
                   "Arquivo: %s" % path]
         QMessageBox.information(self, title, "\n".join(lines))
@@ -7268,17 +7426,11 @@ class MainWindow(QMainWindow):
         if xy is None:
             return None, 'lamina: sem as coordenadas dos nodes (confira o valor)'
         best = None
-        for src in ('obn_receivers', 'prm_receivers'):
-            lay = self.layers.get(src)
-            if lay is None:
+        for src in self._noiseReceiverKeys():
+            _, px, py, pz = self._receiverArrays(src)
+            if not px:
                 continue
-            try:
-                pts, _ = self._bathyPoints(src)
-            except Exception:                        # noqa: BLE001
-                continue
-            if not pts:
-                continue
-            P = np.asarray(pts, float)
+            P = np.column_stack([px, py, pz])
             z = []
             for x, y in zip(*xy):
                 d2 = (P[:, 0] - x) ** 2 + (P[:, 1] - y) ** 2
@@ -7891,6 +8043,53 @@ class MainWindow(QMainWindow):
 
     def _hvClosed(self, *_):
         self._hvWin = None
+
+    def spectrogram(self):
+        """ Computation > Espectrograma, toolbar: choose one .cseis (in
+        records, e.g. a SEG-Y export not joined, or continuous) and open
+        spectro.SpectrogramWindow on its channels (receiver x sensor, the
+        hydrophone first); PNG to <Work Directory>/NOISE/ESPECTROGRAMA. """
+        title = 'Espectrograma'
+        cfg = self.noiseSettings
+        last = cfg.get('spec_file') or ''
+        start = last if os.path.isfile(last) else self._dataDir()
+        if not os.path.isdir(os.path.dirname(start) if os.path.isfile(start) else start):
+            start = self.output_dir or self.input_dir or APP_DIR
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Espectrograma -- um .cseis (em registros ou continuo)',
+            start, 'SeaSeis (*.cseis);;Todos (*)',
+            options=QFileDialog.DontUseNativeDialog)
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            chans = spectro.readChannels(path)
+        except (OSError, ValueError) as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, title, "Nao foi possivel ler %s:\n%s"
+                                % (os.path.basename(path), e))
+            return
+        QApplication.restoreOverrideCursor()
+        cfg['spec_file'] = path
+        base = self._noiseDir()
+        if base is None:
+            return
+        if self._specWin is not None:
+            try:
+                self._specWin.close()
+            except RuntimeError:
+                pass
+
+        def keep(p):
+            cfg['spec_params'] = p
+        self._specWin = spectro.SpectrogramWindow(
+            self, chans, os.path.join(base, 'ESPECTROGRAMA'),
+            params=cfg.get('spec_params'), on_params=keep)
+        self._specWin.destroyed.connect(self._specClosed)
+        self._specWin.show()
+
+    def _specClosed(self, *_):
+        self._specWin = None
 
     def _hvLayer(self, recs, path, results=None, label=None):
         """Map layer of the 4C OBNs of the file(s) (f0, A0 once computed)."""
@@ -8951,7 +9150,9 @@ class MainWindow(QMainWindow):
         order = params.get('layer_order')
         if isinstance(order, list):
             order = [k for k in order if k in LAYER_DEFS]
-            self.layerOrder = order + [k for k in LAYER_DEFS if k not in order]
+            # the layers on the map keep their place (opening a project)
+            self.layerOrder = ([k for k in self.layerOrder if k in self.dynDefs]
+                               + order + [k for k in LAYER_DEFS if k not in order])
         self.layerOrderVisible = bool(params.get('layer_order_visible',
                                                  self.layerOrderVisible))
         self.legendVisible = bool(params.get('legend_visible', self.legendVisible))
@@ -9145,25 +9346,23 @@ class MainWindow(QMainWindow):
         lines.append("<h3>Layers</h3><p>")
         rows = []
         for key, d in LAYER_DEFS.items():
-            layer = self.layers.get(key)
-            loaded = ("loaded (%d features, %s), %s"
-                      % (layer.featureCount(), layer.crs().authid(),
-                         "visible" if p['view_%s_layer' % key] else "hidden")
-                      if layer else "not loaded")
-            rows.append("<b>%s</b>: %s %s, size %.1f, opacity %.2f -- %s"
+            rows.append("<b>%s</b> (padrao das novas camadas): %s %s, size %.1f, "
+                        "opacity %.2f"
                         % (d['title'], dict(MARKER_SHAPES)[p[key + '_shape']],
                            p[key + '_color'], p[key + '_size'],
-                           p[key + '_opacity'], loaded))
+                           p[key + '_opacity']))
         for key, d in self.dynDefs.items():
             st, layer = self.styles[key], self.layers[key]
-            rows.append("<b>%s</b> (GPKG, %s): %s, %s -- %s, %s, %s"
-                        % (d['title'], d['geom'], os.path.basename(d['file']),
+            rows.append("<b>%s</b> (%s, %s): %s, %s -- %s, %s, %s"
+                        % (d['title'], LAYER_DEFS[d['ascii']]['title']
+                           if d.get('ascii') else 'gerada' if d.get('generated')
+                           else 'GPKG', d['geom'], os.path.basename(d['file']),
                            st['color'].name(), self._countText(key),
                            layer.crs().authid(),
                            "visible" if self._isVisible(key) else "hidden"))
         lines.append("<br>".join(rows) + "</p>")
         lines.append("<p>Layer order (topo primeiro): %s</p>" % " &gt; ".join(
-            self._title(k) for k in self.layerOrder))
+            self._title(k) for k in self.layerOrder if k in self.layers))
         self._showHtmlDialog("Project Info", "".join(lines), 600, 400)
 
     def _updateTitle(self):

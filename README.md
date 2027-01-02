@@ -21,6 +21,7 @@ snapshots e projetos.
 | `map_panels.py` | Caixas flutuantes sobre o mapa (Layer Order e Legenda): mover, esticar, fechar |
 | `vsg_plot.py` | Plotar VSG: indice dos VSGs de `NOISE/VSG/<arquivo>` por fonte virtual (cabecalho `vsg`), janela com o VSG (densidade/wiggle) e a imagem de dispersao D(f, c) por phase-shift stacking, com cortes f_n, alpha_w, c_Sch e aliasing sobrepostos |
 | `nakamura.py` | Nakamura H/V de um OBN 4C (botao **H/V** e Computation > Nakamura H/V): le o `.cseis` 4C (SENSOR 11 hidrofone, 12 Z, 13 crossline, 14 inline; sem SENSOR, chan 1-4), janelas dentro de cada traco (descarta a borda), rejeicao de transientes, Welch + Konno-Ohmachi, H/V (media geometrica +- sigma), P/Z, espectros, f0/A0 com criterios SESAME; PNG/CSV em `NOISE/NAKAMURA` |
+| `spectro.py` | Espectrograma de um canal ao longo de todo o tempo (botao **Espectrograma** e Computation > Espectrograma, `Ctrl+E`): `.cseis` em registros (SEG-Y nao concatenado) ou continuo; espectro de cada janela nos tempos verdadeiros das amostras (DFT nao uniforme), buracos e registros zerados no lugar; PNG em `NOISE/ESPECTROGRAMA` |
 | `tomo.py` / `tomo_gui.py` | SW Inversion: subarranjos de OBNs, correlacao dos pares (`LINHAS/<data>/SUPERGATHER/<arranjo>/pares.cseis`, `supergather.cseis`; pastas antigas: `TOMO/<subarranjo>/`) e gerenciamento dos subarranjos |
 | `fk_gui.py` | Filtro f-k do supergather (guiada x Scholte) e comparacao das f-c |
 | `inversion_gui.py` / `scholte.py` | Pick da curva de referencia no D(f, c) e inversao 1D de Vs (modo fundamental de Scholte: equacao secular, Levenberg-Marquardt em ln Vs); `inversao_vs.csv` no formato do SeaView |
@@ -60,7 +61,10 @@ Carregadas pelo menu **Load layers** (mesma organizacao do nodesqc):
   configuracoes/projeto) para a proxima vez que o mesmo arquivo/tabela
   for carregado.
 - **New ascii layers**: **PRM receivers** e **OBN receivers** -- texto
-  delimitado por espacos/tabs.
+  delimitado por espacos/tabs. Quantos arquivos quiser de cada tipo: cada um
+  vira uma camada com o **nome** dado pelo usuario e as anteriores ficam no
+  mapa (ler de novo o mesmo arquivo atualiza a camada dele). Nome e estilo
+  ficam lembrados por arquivo, como nos GPKG.
 
 Formatos dos .txt:
 
@@ -80,8 +84,8 @@ Qualquer coluna extra alem de X/Y e detectada automaticamente e fica
 disponivel como atributo (visivel com a ferramenta **Info** da toolbar).
 
 PRM receivers sao desenhados como quadrados verdes e OBN receivers como
-losangos laranja (simbolo/cor/tamanho/opacidade ajustaveis no Layer Order
-ou em **Preferences > Layer Preferences**). Nodes/obstaculos em GPKG entram
+losangos laranja (simbolo/cor/tamanho/opacidade ajustaveis no Layer Order;
+o padrao das novas camadas em **Preferences > Layer Preferences**). Nodes/obstaculos em GPKG entram
 pelo **Input GPKG layers**.
 
 ## Layer Order e Legenda (mesmo esquema do nodesqc)
@@ -182,6 +186,47 @@ na tabela depois do calculo) e abre a janela, um OBN por vez no combo
   faixa de visualizacao (de/ate), tamanho da fonte e quais paineis mostrar
   (espectros, H/V, P/Z, curvas por janela, ressonancias/cortes); fica salvo.
 - **Salvar PNG / CSV:** `NOISE/NAKAMURA/HV_<id>_<anodia>_<hhmm>.*`.
+
+## Espectrograma (todo o tempo)
+
+Botao **Espectrograma** da barra (ao lado do H/V), Computation >
+Espectrograma (todo o tempo)... ou `Ctrl+E`: escolha um `.cseis` e abre a
+janela com o espectrograma de um canal (receptor x sensor; o hidrofone
+primeiro) sobre todo o intervalo de tempo do arquivo.
+
+- **Entrada:** `.cseis` **em registros** (export SEG-Y nao concatenado:
+  varios tracos por receptor, cada um com o seu tempo nos cabecalhos, ex.:
+  registros de 10 s reamostrados para 64 ms) ou **continuo** (um traco por
+  receptor, `DATA/LINHAS`). Canal pelo `SENSOR` (11 hidrofone, 12-14
+  geofones, 95 calibracao) e pelo receptor (`obnd`, `obn_id`, `cable/obn`
+  ou x/y).
+- **Registros:** ordenados pelo tempo; periodo P = passo mediano entre os
+  inicios; registro constante = **zerado** (cinza no grafico); registros
+  com inicio seguinte = inicio + P sao consecutivos. Janela de L = janela/P
+  registros inteiros, so onde os L tem sinal e sao consecutivos; colunas
+  numa grade de tempo unica, entao os buracos ficam no lugar (branco).
+- **Sem emendar nem interpolar:** o espectro de cada janela e a transformada
+  de Fourier nos tempos verdadeiros das amostras (DFT nao uniforme, pesos de
+  Voronoi), depois de tirar media e tendencia linear, janela de Hann; PSD
+  unilateral em dB rel. 1 un²/Hz (sem calibracao), f = k/T ate Nyquist.
+  Com amostragem uniforme (duracao do registro = periodo, ou dado continuo)
+  e a FFT comum. Motivo: 10 s a 64 ms sao 157 amostras para 156,25
+  intervalos; emendar comprime o tempo 0,48 % (todas as frequencias 0,48 %
+  acima, degrau a cada 10 s) e interpolar linearmente perde ate ~6 dB perto
+  de Nyquist. Conferido num sintetico (tons de 0,185, 3,3 e 7,1 Hz): mesma
+  frequencia e nivel do espectro verdadeiro. Limite: perto de Nyquist o
+  piso pode ler 1-4 dB alto quando a banda baixa esta ~45 dB acima dele.
+- **Parametros:** janela (padrao 120 s: resolucao ~1,5/T = 0,0125 Hz;
+  infragravidade < 0,03 Hz pede 600 s ou mais), passo (60 s) e f max
+  (0 = Nyquist). Eixo f log/linear, faixa de f, escala de dB automatica
+  (percentis 2 e 99,5) ou fixa, cores, **So com sinal** (tempo so no trecho
+  calculado). Ficam salvos.
+- **Painel ao lado:** mediana e faixa 10-90 % das janelas; **clique numa
+  coluna** e o espectro dela aparece em vermelho.
+- **Linhas da lamina:** ressonancias verticais f_n = (2n-1) c_w / 4H
+  (superficie livre, fundo rigido; H = lamina do cabecalho) e cortes dos
+  modos guiados (Vp do fundo editavel), as 6 primeiras de cada.
+- **Salvar PNG:** `NOISE/ESPECTROGRAMA/ESPECTROGRAMA_<arquivo>_<receptor>_<sensor>_<anodia>_<hhmm>.png`.
 
 No fundo do mar o pico do H/V acompanha o vale do Z (elipticidade da onda
 de interface perto da ressonancia do sedimento); f0 ~ Vs/(4 h_sed) e so
